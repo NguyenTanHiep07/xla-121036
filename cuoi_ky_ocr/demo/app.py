@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import os
+import shlex
 import sys
+import tempfile
+import urllib.request
 from pathlib import Path
 
 import cv2
@@ -19,6 +23,9 @@ from shadow_ocr.metrics import corpus_cer
 from shadow_ocr.proposed import estimate_background_p, p_method
 
 LOCKED = ROOT / "outputs" / "e2_params" / "locked_config.yaml"
+LOCAL_TESSDATA = ROOT / "data" / "external" / "tessdata"
+VIE_BEST_URL = "https://github.com/tesseract-ocr/tessdata_best/raw/main/vie.traineddata"
+MIN_BEST_VIE_BYTES = 2_000_000
 MAX_UPLOAD_SIDE = 2400
 BG_WORK_SIDE = 1000
 OCR_TARGET_SIDE = 3200
@@ -54,18 +61,43 @@ def read_sample() -> tuple[np.ndarray, pd.DataFrame]:
 
 
 def read_upload() -> np.ndarray:
-    upload = st.file_uploader("Chọn ảnh tài liệu", type=["jpg", "jpeg", "png"])
+    upload = st.file_uploader("Chọn ảnh tài liệu", type=["jpg", "jpeg", "png", "webp"])
     if upload is None:
         st.stop()
     gray = decode_image_bytes(upload.getvalue())
     if gray is None or gray.size == 0:
-        st.error("Tệp này chưa đọc được. Hãy chọn một ảnh JPEG hoặc PNG khác.")
+        st.error("Tệp này chưa đọc được. Hãy chọn một ảnh JPEG, PNG hoặc WebP khác.")
         st.stop()
     scale = min(1.0, MAX_UPLOAD_SIDE / max(gray.shape))
     if scale < 1.0:
         h, w = gray.shape
         gray = cv2.resize(gray, (max(1, round(w * scale)), max(1, round(h * scale))), interpolation=cv2.INTER_AREA)
     return gray
+
+
+def ensure_vie_model(system_langs: set[str]) -> tuple[bool, str]:
+    td = os.environ.get("TESSDATA_PREFIX")
+    if td:
+        sys_vie = Path(td) / "vie.traineddata"
+        if sys_vie.is_file() and sys_vie.stat().st_size >= MIN_BEST_VIE_BYTES:
+            return True, ""
+    cached = LOCAL_TESSDATA / "vie.traineddata"
+    if not (cached.is_file() and cached.stat().st_size >= MIN_BEST_VIE_BYTES):
+        try:
+            LOCAL_TESSDATA.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=LOCAL_TESSDATA, suffix=".tmp", delete=False) as tmp:
+                tmp_path = Path(tmp.name)
+            with urllib.request.urlopen(VIE_BEST_URL, timeout=15) as resp:
+                tmp_path.write_bytes(resp.read())
+            if tmp_path.stat().st_size >= MIN_BEST_VIE_BYTES:
+                tmp_path.replace(cached)
+            else:
+                tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    if cached.is_file() and cached.stat().st_size >= MIN_BEST_VIE_BYTES:
+        return True, f"--tessdata-dir {shlex.quote(str(LOCAL_TESSDATA))} "
+    return ("vie" in system_langs), ""
 
 
 def restore_upload(gray: np.ndarray, params: dict) -> np.ndarray:
@@ -77,6 +109,20 @@ def restore_upload(gray: np.ndarray, params: dict) -> np.ndarray:
     b_low, _ = estimate_background_p(small, params)
     b_high = cv2.resize(b_low, (w, h), interpolation=cv2.INTER_CUBIC)
     return division_normalize(gray, b_high, float(params["l_ref"]))
+
+
+def auto_upright(gray: np.ndarray, restored: np.ndarray, system_langs: set[str]) -> tuple[np.ndarray, np.ndarray]:
+    if "osd" not in system_langs or min(restored.shape) < 120:
+        return gray, restored
+    try:
+        osd = pytesseract.image_to_osd(restored, output_type=pytesseract.Output.DICT)
+        deg = int(osd.get("rotate", 0))
+        conf = float(osd.get("orientation_conf", 0.0))
+        if deg in (90, 180, 270) and conf >= 3.0:
+            return rotate(gray, deg), rotate(restored, deg)
+    except pytesseract.TesseractError:
+        pass
+    return gray, restored
 
 
 def prepare_upload_ocr(restored: np.ndarray) -> np.ndarray:
@@ -91,6 +137,9 @@ st.caption("Khử bóng và nhận dạng chữ in tiếng Việt, tiếng Anh t
 source = st.radio("Nguồn ảnh", ["Ảnh mẫu", "Tải ảnh lên"], horizontal=True, label_visibility="collapsed")
 lines = pd.DataFrame()
 upload_lang = "eng"
+extra_cfg = ""
+system_langs: set[str] = {"eng"}
+
 if source == "Ảnh mẫu":
     try:
         gray, lines = read_sample()
@@ -101,14 +150,17 @@ else:
     try:
         from shadow_ocr import ocr as _ocr_setup
 
-        langs = set(pytesseract.get_languages())
+        system_langs = set(pytesseract.get_languages())
     except Exception:
-        langs = {"eng"}
-    if "vie" in langs:
+        system_langs = {"eng"}
+    has_vie, vie_cfg = ensure_vie_model(system_langs)
+    if has_vie:
         choice = st.radio("Ngôn ngữ tài liệu", ["Tiếng Việt", "Tiếng Anh"], horizontal=True, label_visibility="collapsed")
-        upload_lang = "vie" if choice == "Tiếng Việt" else "eng"
+        if choice == "Tiếng Việt":
+            upload_lang = "vie"
+            extra_cfg = vie_cfg
     else:
-        st.caption("Chưa cài gói ngôn ngữ vie cho Tesseract; đang đọc bằng tiếng Anh.")
+        st.caption("Chưa có dữ liệu ngôn ngữ vie; đang đọc bằng tiếng Anh.")
     gray = read_upload()
 
 params = load_config(LOCKED if LOCKED.is_file() else ROOT / "configs" / "default.yaml")["P"]
@@ -119,10 +171,16 @@ with st.spinner("Đang đọc chữ…"):
     except RuntimeError as error:
         st.error(str(error))
         st.stop()
-    restored = p_method(gray, params)[0] if not lines.empty else restore_upload(gray, params)
+    if not lines.empty:
+        restored = p_method(gray, params)[0]
+    else:
+        restored = restore_upload(gray, params)
+        gray, restored = auto_upright(gray, restored, system_langs)
     try:
         if lines.empty:
-            raw_text = pytesseract.image_to_string(prepare_upload_ocr(restored), lang=upload_lang, config="--oem 1 --psm 3")
+            raw_text = pytesseract.image_to_string(
+                prepare_upload_ocr(restored), lang=upload_lang, config=f"{extra_cfg}--oem 1 --psm 3"
+            )
             content = "\n".join(ocr.normalize_text(ln) for ln in raw_text.splitlines()).strip()
         else:
             boxes = lines[["x", "y", "w", "h"]].to_numpy(dtype=int)
