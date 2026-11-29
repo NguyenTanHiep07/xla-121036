@@ -12,13 +12,16 @@ import streamlit as st
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from shadow_ocr.baselines import division_normalize
 from shadow_ocr.dataset import MANIFEST_FILE, decode_image_bytes, list_pairs, rotate
 from shadow_ocr.methods import load_config
 from shadow_ocr.metrics import corpus_cer
-from shadow_ocr.proposed import p_method
+from shadow_ocr.proposed import estimate_background_p, p_method
 
 LOCKED = ROOT / "outputs" / "e2_params" / "locked_config.yaml"
-MAX_UPLOAD_SIDE = 1100
+MAX_UPLOAD_SIDE = 2400
+BG_WORK_SIDE = 1000
+OCR_TARGET_SIDE = 3200
 
 st.set_page_config(page_title="Đọc chữ dưới bóng đổ", layout="centered")
 st.html(Path(__file__).with_name("style.css"))
@@ -65,10 +68,29 @@ def read_upload() -> np.ndarray:
     return gray
 
 
+def restore_upload(gray: np.ndarray, params: dict) -> np.ndarray:
+    scale = min(1.0, BG_WORK_SIDE / max(gray.shape))
+    if scale >= 1.0:
+        return p_method(gray, params)[0]
+    h, w = gray.shape
+    small = cv2.resize(gray, (max(1, round(w * scale)), max(1, round(h * scale))), interpolation=cv2.INTER_AREA)
+    b_low, _ = estimate_background_p(small, params)
+    b_high = cv2.resize(b_low, (w, h), interpolation=cv2.INTER_CUBIC)
+    return division_normalize(gray, b_high, float(params["l_ref"]))
+
+
+def prepare_upload_ocr(restored: np.ndarray) -> np.ndarray:
+    scale = min(2.5, max(1.0, OCR_TARGET_SIDE / max(restored.shape)))
+    up = cv2.resize(restored, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC) if scale > 1.0 else restored
+    blur = cv2.GaussianBlur(up, (0, 0), 1.2)
+    return np.clip(np.round(1.6 * up.astype(np.float64) - 0.6 * blur.astype(np.float64)), 0, 255).astype(np.uint8)
+
+
 st.title("Đọc chữ dưới bóng đổ")
-st.caption("Khử bóng và nhận dạng chữ in tiếng Anh trên ảnh tài liệu.")
+st.caption("Khử bóng và nhận dạng chữ in tiếng Việt, tiếng Anh trên ảnh tài liệu.")
 source = st.radio("Nguồn ảnh", ["Ảnh mẫu", "Tải ảnh lên"], horizontal=True, label_visibility="collapsed")
 lines = pd.DataFrame()
+upload_lang = "eng"
 if source == "Ảnh mẫu":
     try:
         gray, lines = read_sample()
@@ -76,21 +98,31 @@ if source == "Ảnh mẫu":
         st.info("Để dùng ảnh mẫu, chạy python scripts/download_osr.py và kiểm tra manifest. Bạn cũng có thể chọn Tải ảnh lên.")
         st.stop()
 else:
+    try:
+        from shadow_ocr import ocr as _ocr_setup
+
+        langs = set(pytesseract.get_languages())
+    except Exception:
+        langs = {"eng"}
+    if "vie" in langs:
+        choice = st.radio("Ngôn ngữ tài liệu", ["Tiếng Việt", "Tiếng Anh"], horizontal=True, label_visibility="collapsed")
+        upload_lang = "vie" if choice == "Tiếng Việt" else "eng"
+    else:
+        st.caption("Chưa cài gói ngôn ngữ vie cho Tesseract; đang đọc bằng tiếng Anh.")
     gray = read_upload()
 
 params = load_config(LOCKED if LOCKED.is_file() else ROOT / "configs" / "default.yaml")["P"]
 cer = None
 with st.spinner("Đang đọc chữ…"):
-    restored = p_method(gray, params)[0]
     try:
         from shadow_ocr import ocr
     except RuntimeError as error:
         st.error(str(error))
         st.stop()
+    restored = p_method(gray, params)[0] if not lines.empty else restore_upload(gray, params)
     try:
         if lines.empty:
-            up = cv2.resize(restored, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
-            raw_text = pytesseract.image_to_string(up, lang="eng", config="--oem 1 --psm 3")
+            raw_text = pytesseract.image_to_string(prepare_upload_ocr(restored), lang=upload_lang, config="--oem 1 --psm 3")
             content = "\n".join(ocr.normalize_text(ln) for ln in raw_text.splitlines()).strip()
         else:
             boxes = lines[["x", "y", "w", "h"]].to_numpy(dtype=int)
@@ -98,7 +130,7 @@ with st.spinner("Đang đọc chữ…"):
             content = "\n".join(predicted).strip()
             cer = corpus_cer(predicted, lines["ref_text"].tolist())
     except (pytesseract.TesseractError, pytesseract.TesseractNotFoundError) as error:
-        st.error(f"Tesseract chưa đọc được ảnh. Kiểm tra bộ ngôn ngữ eng và đường dẫn TESSERACT_CMD. {error}")
+        st.error(f"Tesseract chưa đọc được ảnh. Kiểm tra bộ ngôn ngữ {upload_lang} và đường dẫn TESSERACT_CMD. {error}")
         st.stop()
 
 original, processed = st.columns(2)

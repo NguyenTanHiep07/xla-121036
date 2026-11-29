@@ -14,11 +14,11 @@ cd cuoi_ky_ocr
 .venv/bin/python -m streamlit run demo/app.py
 ```
 
-Demo terminal in nhãn, chuỗi OCR và số lỗi từng phương pháp rồi lưu ảnh so sánh vào `outputs/demo/`. Trên giao diện web, chọn ảnh OSR hoặc tải JPEG/PNG. Demo tự khử bóng bằng P, hiển thị ảnh gốc cạnh ảnh đã xử lý và văn bản có thể sao chép. Ảnh OSR hiển thị các dòng bị biên bóng cắt cùng tỉ lệ lỗi ký tự (CER). Ảnh tải lên được đọc cả trang bằng tiếng Anh.
+Demo terminal in nhãn, chuỗi OCR và số lỗi từng phương pháp rồi lưu ảnh so sánh vào `outputs/demo/`. Trên giao diện web, chọn ảnh OSR hoặc tải JPEG/PNG. Demo tự khử bóng bằng P, hiển thị ảnh gốc cạnh ảnh đã xử lý và văn bản có thể sao chép. Ảnh OSR hiển thị các dòng bị biên bóng cắt cùng tỉ lệ lỗi ký tự (CER). Ảnh tải lên hỗ trợ chọn đọc cả trang bằng tiếng Việt hoặc tiếng Anh.
 
 ## Cài trên máy mới
 
-Cần Python 3.11 trở lên và Tesseract 5 có dữ liệu ngôn ngữ `eng`. Trên macOS cài bằng `brew install tesseract`. Trên Ubuntu dùng `sudo apt install tesseract-ocr tesseract-ocr-eng`. Nếu Tesseract nằm ngoài PATH, đặt `TESSERACT_CMD` thành đường dẫn tệp thực thi. Chạy các lệnh sau từ thư mục chứa README này.
+Cần Python 3.11 trở lên và Tesseract 5 có dữ liệu ngôn ngữ `eng` (cài thêm `vie` để đọc tiếng Việt trên demo web). Trên macOS cài bằng `brew install tesseract tesseract-lang`. Trên Ubuntu dùng `sudo apt install tesseract-ocr tesseract-ocr-eng tesseract-ocr-vie`. Nếu Tesseract nằm ngoài PATH, đặt `TESSERACT_CMD` thành đường dẫn tệp thực thi. Chạy các lệnh sau từ thư mục chứa README này.
 
 ```bash
 python3 -m venv .venv
