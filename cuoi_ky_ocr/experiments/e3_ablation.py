@@ -65,7 +65,6 @@ def main() -> None:
     pairs = pd.DataFrame([paired(bnd, a, b) for a, b in CHAIN])
     md += "\n" + write_table(pairs, E3 / "e3_so_cap", "So cặp từng dòng biên, ΔCER theo điểm phần trăm, CI 95% bootstrap theo mã cảnh OSR")
 
-    # Different OSR scene IDs may show the same printed page.
     dev_texts = set(load_manifest("dev")["ref_text"])
     overlap = df.loc[df["ref_text"].isin(dev_texts), "doc_id"].unique()
     unseen = bnd.loc[~bnd["doc_id"].isin(overlap)]

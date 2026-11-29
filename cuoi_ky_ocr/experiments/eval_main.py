@@ -59,7 +59,6 @@ def input_signature() -> str:
 
 
 def dataset_signature(image_ids: set[str]) -> str | None:
-    # Published records can still be read without a local OSR installation.
     if not OSR_ROOT.exists() or not any(OSR_ROOT.glob("Control_Original0*/*.jpg")):
         return None
     pairs = {pair.image_id: pair for pair in list_pairs()}
@@ -80,7 +79,6 @@ def get_eval_records(force: bool = False) -> pd.DataFrame:
     lines = load_manifest("eval")
     osr_signature = dataset_signature(set(lines["image_id"]))
     if EVAL_RECORDS.exists() and not force:
-        # Preserve empty OCR outputs and literal text such as "NA".
         try:
             df = pd.read_csv(EVAL_RECORDS, dtype={"doc_id": str, "image_id": str},
                              keep_default_na=False, na_values={key: [""] for key in

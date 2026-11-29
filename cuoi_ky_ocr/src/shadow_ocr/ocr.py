@@ -57,7 +57,6 @@ def read_line(crop: np.ndarray) -> str:
 
 
 def read_lines(crops: list[np.ndarray]) -> list[str]:
-    """Run one OCR process on a list of single-line images, preserving empty pages."""
     import tempfile
 
     if len(crops) < 2:
@@ -75,5 +74,4 @@ def read_lines(crops: list[np.ndarray]) -> list[str]:
         results = output.split("\f")
         if len(results) == len(crops):
             return [normalize_text(line) for line in results]
-        # Some engine builds suppress separators for empty pages.
         return [read_line(crop) for crop in crops]

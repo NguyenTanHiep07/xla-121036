@@ -1,4 +1,3 @@
-# Sinh tự động bởi experiments/e2_params.py từ split=dev. KHÔNG sửa tay.
 B2_SAUVOLA:
   k: 0.34
   radius: 8

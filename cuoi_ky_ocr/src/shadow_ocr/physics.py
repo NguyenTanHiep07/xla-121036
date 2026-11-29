@@ -116,7 +116,6 @@ def lit_offset(b_hat: np.ndarray, maps: IlluminationMaps, shadow_mask: np.ndarra
 def noise_sigma(img: np.ndarray, region: np.ndarray) -> float:
     lap = img.astype(np.float64) - gaussian_filter(img.astype(np.float64), 1.0)
     v = lap[region]
-    # For white noise, std((I - G) * noise) = std(noise) * ||delta - G||_2.
     impulse = np.zeros((9, 9))
     impulse[4, 4] = 1.0
     gain = np.linalg.norm(impulse - gaussian_filter(impulse, 1.0, mode="constant"))

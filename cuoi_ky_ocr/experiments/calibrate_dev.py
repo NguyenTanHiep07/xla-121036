@@ -15,7 +15,6 @@ from shadow_ocr.physics import illumination_maps, noise_sigma
 
 
 def fit_noise_model(level: np.ndarray, variance: np.ndarray) -> tuple[float, float]:
-    """Fit Var(noise | L) = A * L + B with nonnegative shot and read variances."""
     design = np.column_stack((level, np.ones_like(level)))
     (slope, intercept), _ = nnls(design, variance)
     return float(slope), float(intercept)

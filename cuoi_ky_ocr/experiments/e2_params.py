@@ -136,7 +136,7 @@ def main() -> None:
     md += "\n" + write_table(chk, E2 / "e2_locked_check_dev", "Kiểm tra tổ hợp tham số đã khóa trên dev")
 
     LOCKED_CONFIG.write_text(
-        "# Sinh tự động bởi experiments/e2_params.py từ split=dev. KHÔNG sửa tay.\n" + yaml.safe_dump(locked, sort_keys=False, allow_unicode=True),
+        yaml.safe_dump(locked, sort_keys=False, allow_unicode=True),
         encoding="utf-8",
     )
     (E2 / "README.md").write_text("# E2 — Khảo sát tham số (dev)\n\n" + md, encoding="utf-8")

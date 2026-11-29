@@ -241,7 +241,7 @@ def test_decode_transparent_png_composites_onto_white_paper() -> None:
     from shadow_ocr.dataset import decode_image_bytes
 
     bgra = np.zeros((20, 30, 4), dtype=np.uint8)
-    bgra[5:15, 10:20] = [0, 0, 0, 255]  # black ink on transparent background
+    bgra[5:15, 10:20] = [0, 0, 0, 255]
     ok, encoded = cv2.imencode(".png", bgra)
     assert ok
     gray = decode_image_bytes(encoded.tobytes())

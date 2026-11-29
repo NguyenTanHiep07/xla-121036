@@ -43,7 +43,6 @@ def same_line_pairs(df: pd.DataFrame) -> pd.DataFrame:
     rows = []
     for m in BASELINES:
         d = df[df["method"] == m]
-        # Match mean errors by document and reference text across exposures.
         means = d.pivot_table(index=["doc_id", "ref_text"], columns="category", values="dist", aggfunc="mean")
         common = means.reindex(columns=["lit", "boundary"]).dropna()
         if common.empty:

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 from scipy.ndimage import percentile_filter
 from skimage.filters import rank
@@ -60,11 +62,11 @@ def sliding_percentile(img: np.ndarray, size: int | tuple[int, int], q: float) -
         raise ValueError(f"Kích thước cửa sổ phải dương, nhận {size}.")
     if img.dtype != np.uint8:
         return percentile_filter(img.astype(np.float64), percentile=float(q), size=(h, w), mode="reflect")
-    # Match scipy's zero-based rank and reflect boundary, including even windows.
     k = min(int(h * w * q / 100), h * w - 1)
     pad = ((h // 2, (h - 1) // 2), (w // 2, (w - 1) // 2))
     padded = np.pad(img, pad, mode="symmetric")
-    result = rank.percentile(padded, np.ones((h, w), np.uint8), p0=(k + 0.5) / (h * w))  # pyright: ignore[reportArgumentType]  # p0 is a fraction in [0, 1].
+    pct_fn: Any = rank.percentile
+    result = pct_fn(padded, np.ones((h, w), np.uint8), p0=(k + 0.5) / (h * w))
     return result[h // 2:h // 2 + img.shape[0], w // 2:w // 2 + img.shape[1]].astype(np.float64)
 
 
