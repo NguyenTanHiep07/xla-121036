@@ -1,0 +1,8 @@
+so_sanh,n_dong,sai->dung,dung->sai,dCER_%,CI95_dCER_%,ket_luan
+B0_RAW -> P_NO_SWITCH,366,96,33,-27.265157429091857,"[-34.94, -13.21]",cải thiện có ý nghĩa
+P_NO_SWITCH -> P_CENTERED,366,56,10,-1.3270882123341141,"[-1.53, -0.70]",cải thiện có ý nghĩa
+P_CENTERED -> P,366,111,8,-1.8631277647671092,"[-2.29, -0.74]",cải thiện có ý nghĩa
+B3_FIXED -> P,366,97,10,-1.394743689825657,"[-1.81, -0.20]",cải thiện có ý nghĩa
+B2_SAUVOLA -> P,366,27,24,0.0312256049960968,"[-0.20, +0.77]",không phân biệt được
+MORPH -> P,366,7,15,0.052042674993494666,"[-0.08, +0.15]",không phân biệt được
+RETINEX -> P,366,45,9,-0.8326827998959146,"[-1.35, -0.09]",cải thiện có ý nghĩa

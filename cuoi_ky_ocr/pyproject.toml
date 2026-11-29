@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "shadow-ocr"
+version = "0.2.0"
+description = "Đọc dòng chữ in trên ảnh tài liệu chụp điện thoại khi bóng đổ cắt ngang dòng (XLA & TGMT 121036)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+authors = [
+  {name = "Tấn Hiệp (NT)"},
+  {name = "Huỳnh Nam"},
+  {name = "Hồng Sen"},
+  {name = "Tấn Lên"},
+  {name = "Hồng Gấm"},
+]
+dependencies = [
+  "numpy>=1.24",
+  "scipy>=1.10",
+  "scikit-image>=0.22",
+  "opencv-python-headless>=4.8",
+  "pytesseract>=0.3.10",
+  "PyYAML>=6.0",
+  "matplotlib>=3.7",
+  "pandas>=2.0",
+  "tabulate>=0.9",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.4", "pyright>=1.1.350", "pandas-stubs"]
+demo = ["streamlit>=1.49"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]
+addopts = "-q"

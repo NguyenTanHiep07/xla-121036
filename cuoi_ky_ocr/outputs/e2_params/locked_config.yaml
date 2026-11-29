@@ -1,0 +1,20 @@
+# Sinh tự động bởi experiments/e2_params.py từ split=dev. KHÔNG sửa tay.
+B2_SAUVOLA:
+  k: 0.34
+  radius: 8
+B3_FIXED:
+  q: 90.0
+  window: 21
+MORPH:
+  kernel: 11
+P:
+  l_ref: 235.0
+  peak_guard: 0.75
+  probe_sigma: 2.5
+  probe_window: 21
+  q: 90.0
+  q_probe: 72.0
+  tau_high: 4.8
+  tau_low: 0.9
+  w_large: 39
+  w_small: 25

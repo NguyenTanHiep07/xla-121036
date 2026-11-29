@@ -1,0 +1,9 @@
+{
+  "venvPath": ".",
+  "venv": ".venv",
+  "pythonVersion": "3.11",
+  "extraPaths": ["src", "."],
+  "include": ["src", "experiments", "scripts", "tests", "demo"],
+  "exclude": [".venv", "outputs", "data", "**/__pycache__"],
+  "reportMissingModuleSource": false
+}

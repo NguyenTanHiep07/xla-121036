@@ -1,0 +1,27 @@
+.stMainBlockContainer {
+    max-width: 54rem;
+    padding-top: clamp(2.5rem, 7vh, 4.75rem);
+    padding-bottom: 3rem;
+}
+.stApp, .stApp button, .stApp input, .stApp [data-testid="stMarkdownContainer"] {
+    font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+}
+.stApp h1, .stApp h3 { font-family: inherit; color: #1d1d1f; }
+.stApp h1 { font-size: clamp(2.1rem, 5vw, 3.15rem); line-height: 1.12; letter-spacing: -.045em; padding-bottom: 0; }
+.stApp h3 { font-size: 1.35rem; letter-spacing: -.025em; padding: .5rem 0 0; }
+.stRadio [role="radiogroup"] {
+    display: inline-flex; width: fit-content; gap: .2rem; padding: .22rem;
+    background: #eeeef0; border-radius: .8rem;
+}
+.stRadio [role="radiogroup"] label {
+    margin: 0; padding: .45rem .95rem; border-radius: .6rem; cursor: pointer;
+}
+.stRadio label:has(input:checked) { background: white; box-shadow: 0 1px 4px #0002; }
+.stRadio label:has(input:focus-visible) { outline: 3px solid #0071e3; outline-offset: 1px; }
+.stApp [data-testid="stImage"] img {
+    height: clamp(10rem, 24vw, 14rem); width: 100%; object-fit: contain;
+    background: #f5f5f7; border-radius: .8rem; border: 1px solid #e6e6e8;
+}
+.stApp [data-testid="stImageCaption"] { text-align: left; }
+.stApp [data-testid="stCode"] pre { padding: 1rem 2.65rem 1rem 1.15rem; }
+.stApp [data-testid="stCode"] code { font: 1rem/1.65 -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; }

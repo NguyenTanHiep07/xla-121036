@@ -1,0 +1,20 @@
+# Môi trường
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Bộ ảnh OSR tải về (giấy phép AGPL-3.0 của repo gốc — không phát tán lại; chạy scripts/download_osr.py)
+data/external/
+
+# Ảnh tự chụp chưa công bố
+data/private/
+
+*.zip
+.DS_Store
+
+# Ảnh minh họa sinh lại từ demo terminal và nhật ký chạy cục bộ
+outputs/demo/
+outputs/*_run.log
