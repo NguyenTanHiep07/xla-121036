@@ -71,7 +71,6 @@ def controlled_sweep(lines: pd.DataFrame, cfg: dict, key: str, values: list[floa
 
 def part_b_penumbra(lines: pd.DataFrame, cfg: dict, noise_ab: tuple[float, float]) -> tuple[str, pd.DataFrame]:
     raw = controlled_sweep(lines, cfg, "blur", BLURS, ["B3_FIXED", "P_CENTERED", "P", "MORPH"], noise_ab)
-    raw.to_csv(E4 / "e4b_raw.csv", index=False)
     rows = []
     for (b, m), g in raw.groupby(["blur", "method"]):
         rows.append({"blur_sigma": b, "method": m, "vien_chuyen_px_trung_vi": g["penumbra_run"].median(),
@@ -97,7 +96,6 @@ def part_b_penumbra(lines: pd.DataFrame, cfg: dict, noise_ab: tuple[float, float
 
 def part_c_depth(lines: pd.DataFrame, cfg: dict, noise_ab: tuple[float, float], cer_break: float) -> tuple[str, pd.DataFrame, dict]:
     raw = controlled_sweep(lines, cfg, "gamma", GAMMAS, ["B2_SAUVOLA", "B3_FIXED", "P", "MORPH"], noise_ab)
-    raw.to_csv(E4 / "e4c_raw.csv", index=False)
     rows = []
     for (gm, m), g in raw.groupby(["gamma", "method"]):
         rows.append({"gamma": gm, "method": m, "C_trung_binh": g["C_run"].mean(),
@@ -163,7 +161,6 @@ def main() -> None:
         md += f"- Hai mức liên tiếp của P kẹp lần vượt ngưỡng đầu tiên: ({last_under:.4f}, {obs:.4f}].\n"
     md += f"- Kết luận cho P: **{verdict}**.\n"
     (E4 / "README.md").write_text("# E4 — Điểm gãy\n\n" + md, encoding="utf-8")
-    (E4 / "e4_breaks.yaml").write_text(yaml.safe_dump({"breaks_C": breaks, "last_under_C_P": last_under, "verdict_P": verdict}, allow_unicode=True), encoding="utf-8")
     print(md)
 
 

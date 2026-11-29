@@ -115,7 +115,6 @@ def main() -> None:
         for v in vals:
             specs.append((f"{sid}={v}", METHOD_OF[key], with_overrides(base, key, **{par: v})))
     df = run_methods(dev, specs)
-    df.to_csv(E2 / "e2_raw_records.csv", index=False)
 
     bnd = df[df["category"] == "boundary"]
     tab = summarize(bnd, ["method"])

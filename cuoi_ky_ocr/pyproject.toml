@@ -39,3 +39,12 @@ where = ["src"]
 testpaths = ["tests"]
 pythonpath = ["src", "."]
 addopts = "-q"
+
+[tool.pyright]
+venvPath = "."
+venv = ".venv"
+pythonVersion = "3.11"
+extraPaths = ["src", "."]
+include = ["src", "experiments", "scripts", "tests", "demo"]
+exclude = [".venv", "outputs", "data", "**/__pycache__"]
+reportMissingModuleSource = false
