@@ -16,8 +16,6 @@ import numpy as np
 import pytesseract
 from langid.langid import LanguageIdentifier, model
 
-from shadow_ocr import ocr
-
 _VIE_CHARS = set(
     "ăâđêôơưĂÂĐÊÔƠƯ"
     "àảãáạằẳẵắặầẩẫấậèẻẽéẹềểễếệìỉĩíị"
