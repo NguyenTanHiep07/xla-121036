@@ -62,42 +62,46 @@ def failure_figure(df: pd.DataFrame, cfg: dict) -> list[str]:
     pairs = {p.image_id: p for p in list_pairs()}
     methods = build_methods(cfg)
     fig, axes = plt.subplots(len(picked), 5, figsize=(22, 2.4 * len(picked)))
-    axes = np.atleast_2d(axes)
-    for r, lid in enumerate(picked):
-        ln = df[(df["line_id"] == lid)].iloc[0]
-        s, g, _ = load_pair(pairs[ln["image_id"]], int(ln["rotation"]))
-        x, y, w, h = int(ln["x"]), int(ln["y"]), int(ln["w"]), int(ln["h"])
-        crop = (slice(y, y + h), slice(x, x + w))
-        preds = {m: df[(df["line_id"] == lid) & (df["method"] == m)]["pred"].iloc[0] for m in ["B1_OTSU", "B2_SAUVOLA", "B3_FIXED"]}
-        panels = [
-            ("Không bóng: " + ln["ref_text"], g[crop]),
-            (f"Có bóng (C={ln['C']:.2f}, viền {ln['penumbra_px']:.0f}px, góc {ln['angle_deg']:.0f}°)", s[crop]),
-        ] + [(f"{m}: {preds[m]}", methods[m](s)[0][crop]) for m in ["B1_OTSU", "B2_SAUVOLA", "B3_FIXED"]]
-        for c, (title, im) in enumerate(panels):
-            axes[r, c].imshow(im, cmap="gray", vmin=0, vmax=255)
-            axes[r, c].set_title(title[:70], fontsize=8)
-            axes[r, c].axis("off")
-    fig.suptitle("E1 — Ca thất bại tiêu biểu của baseline (eval, dòng bị biên bóng cắt)", fontsize=12)
-    fig.tight_layout()
-    fig.savefig(E1 / "e1_ca_that_bai.png", dpi=110)
-    plt.close(fig)
+    try:
+        axes = np.atleast_2d(axes)
+        for r, lid in enumerate(picked):
+            ln = df[(df["line_id"] == lid)].iloc[0]
+            s, g, _ = load_pair(pairs[ln["image_id"]], int(ln["rotation"]))
+            x, y, w, h = int(ln["x"]), int(ln["y"]), int(ln["w"]), int(ln["h"])
+            crop = (slice(y, y + h), slice(x, x + w))
+            preds = {m: df[(df["line_id"] == lid) & (df["method"] == m)]["pred"].iloc[0] for m in ["B1_OTSU", "B2_SAUVOLA", "B3_FIXED"]}
+            panels = [
+                ("Không bóng: " + ln["ref_text"], g[crop]),
+                (f"Có bóng (C={ln['C']:.2f}, viền {ln['penumbra_px']:.0f}px, góc {ln['angle_deg']:.0f}°)", s[crop]),
+            ] + [(f"{m}: {preds[m]}", methods[m](s)[0][crop]) for m in ["B1_OTSU", "B2_SAUVOLA", "B3_FIXED"]]
+            for c, (title, im) in enumerate(panels):
+                axes[r, c].imshow(im, cmap="gray", vmin=0, vmax=255)
+                axes[r, c].set_title(title[:70], fontsize=8)
+                axes[r, c].axis("off")
+        fig.suptitle("E1 — Ca thất bại tiêu biểu của baseline (eval, dòng bị biên bóng cắt)", fontsize=12)
+        fig.tight_layout()
+        fig.savefig(E1 / "e1_ca_that_bai.png", dpi=110)
+    finally:
+        plt.close(fig)
     return picked
 
 
 def curve_figure(tab: pd.DataFrame) -> None:
     fig, ax = plt.subplots(figsize=(8, 4.5))
-    for m in BASELINES:
-        t = tab[tab["method"] == m].set_index("tier").reindex(TIER_ORDER)
-        ax.plot(TIER_ORDER, t["CER_%"], marker="o", label=m)
-    ax.set_ylabel("CER gộp (%)")
-    ax.set_xlabel("Tầng (lit = không bóng, inside = trọn trong bóng, T1–T3 = biên bóng cắt, C tăng dần)")
-    ax.set_yscale("symlog", linthresh=1)
-    ax.grid(alpha=0.3)
-    ax.legend()
-    ax.set_title("E1 — CER của baseline theo tầng (eval)")
-    fig.tight_layout()
-    fig.savefig(E1 / "e1_duong_cong_baseline.png", dpi=120)
-    plt.close(fig)
+    try:
+        for m in BASELINES:
+            t = tab[tab["method"] == m].set_index("tier").reindex(TIER_ORDER)
+            ax.plot(TIER_ORDER, t["CER_%"], marker="o", label=m)
+        ax.set_ylabel("CER gộp (%)")
+        ax.set_xlabel("Tầng (lit = không bóng, inside = trọn trong bóng, T1–T3 = biên bóng cắt, C tăng dần)")
+        ax.set_yscale("symlog", linthresh=1)
+        ax.grid(alpha=0.3)
+        ax.legend()
+        ax.set_title("E1 — CER của baseline theo tầng (eval)")
+        fig.tight_layout()
+        fig.savefig(E1 / "e1_duong_cong_baseline.png", dpi=120)
+    finally:
+        plt.close(fig)
 
 
 def main() -> None:

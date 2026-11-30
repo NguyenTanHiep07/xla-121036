@@ -9,7 +9,6 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import numpy as np
 import pandas as pd
 
 from experiments.common import OUT, TIER_ORDER, load_manifest, summarize, write_table
@@ -76,20 +75,22 @@ def main() -> None:
                                   "Phân tích độ nhạy — loại cả mã cảnh eval có nhãn trùng nguyên văn với dev")
         md += f"\nMã cảnh eval bị loại: {', '.join(sorted(overlap)) or 'không có'}.\n"
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 4.5))
-    o = overall.set_index("method")
-    ax1.bar(o.index.astype(str), o["CER_%"], color=["#bbb"] * 7 + ["#9ecae1", "#4292c6", "#08519c"])
-    ax1.set_ylabel("CER gộp (%)")
-    ax1.set_title("CER trên dòng bị biên bóng cắt (eval)")
-    ax1.tick_params(axis="x", rotation=45)
-    ob = o.dropna(subset=["lech_nen_toi_%"])
-    ax2.bar(ob.index.astype(str), ob["lech_nen_toi_%"], color="#d6604d")
-    ax2.axhline(0, color="k", lw=0.8)
-    ax2.set_ylabel("Trung vị (B_hat - B_true)/B_true, %")
-    ax2.set_title("Sai lệch nền ở dải 20 px phía tối sát biên")
-    ax2.tick_params(axis="x", rotation=45)
-    fig.tight_layout()
-    fig.savefig(E3 / "e3_ablation.png", dpi=120)
-    plt.close(fig)
+    try:
+        o = overall.set_index("method")
+        ax1.bar(o.index.astype(str), o["CER_%"], color=["#bbb"] * 7 + ["#9ecae1", "#4292c6", "#08519c"])
+        ax1.set_ylabel("CER gộp (%)")
+        ax1.set_title("CER trên dòng bị biên bóng cắt (eval)")
+        ax1.tick_params(axis="x", rotation=45)
+        ob = o.dropna(subset=["lech_nen_toi_%"])
+        ax2.bar(ob.index.astype(str), ob["lech_nen_toi_%"], color="#d6604d")
+        ax2.axhline(0, color="k", lw=0.8)
+        ax2.set_ylabel("Trung vị (B_hat - B_true)/B_true, %")
+        ax2.set_title("Sai lệch nền ở dải 20 px phía tối sát biên")
+        ax2.tick_params(axis="x", rotation=45)
+        fig.tight_layout()
+        fig.savefig(E3 / "e3_ablation.png", dpi=120)
+    finally:
+        plt.close(fig)
 
     (E3 / "README.md").write_text("# E3 — Ablation\n\n" + md, encoding="utf-8")
     print(md)

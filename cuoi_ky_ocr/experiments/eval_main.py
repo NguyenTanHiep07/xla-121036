@@ -61,7 +61,7 @@ def input_signature() -> str:
 def dataset_signature(image_ids: set[str]) -> str | None:
     if not OSR_ROOT.exists() or not any(OSR_ROOT.glob("Control_Original0*/*.jpg")):
         return None
-    pairs = {pair.image_id: pair for pair in list_pairs()}
+    pairs = {pair.image_id: pair for pair in list_pairs(OSR_ROOT)}
     digest = hashlib.sha256()
     for image_id in sorted(image_ids):
         if image_id not in pairs:

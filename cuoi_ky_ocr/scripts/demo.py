@@ -33,14 +33,15 @@ def main() -> None:
     pair = next((p for p in list_pairs() if p.image_id == image_id), None)
     if pair is None:
         raise FileNotFoundError(f"Thiếu ảnh OSR {image_id}. Chạy: python scripts/download_osr.py")
-    s, g, _ = load_pair(pair, int(lines["rotation"].iloc[0]))
+    s, _, _ = load_pair(pair, int(lines["rotation"].iloc[0]))
 
     print(f"Ảnh {image_id} | cấu hình: {cfg_path.relative_to(ROOT)} | {len(lines)} dòng bị biên bóng cắt\n")
     fns = build_methods(cfg)
     outs = {m: fns[m](s)[0] for m in METHODS}
     totals = {m: [0, 0] for m in METHODS}
     for ln in lines.to_dict("records"):
-        y0, y1, x0, x1 = ln['y'], ln['y'] + ln['h'], ln['x'], ln['x'] + ln['w']
+        x, y, w, h = int(ln["x"]), int(ln["y"]), int(ln["w"]), int(ln["h"])
+        y0, y1, x0, x1 = y, y + h, x, x + w
         print(f"[{ln['line_id']}] C={ln['C']:.2f}, viền {ln['penumbra_px']:.0f}px, góc {ln['angle_deg']:.0f}°")
         print(f"  {'NHÃN':11s}: {ln['ref_text']}")
         for m in METHODS:
@@ -55,18 +56,20 @@ def main() -> None:
     out_dir = ROOT / "outputs" / "demo"
     out_dir.mkdir(parents=True, exist_ok=True)
     fig, axes = plt.subplots(2, 3, figsize=(18, 10))
-    panels = [("Ảnh có bóng (đầu vào)", s)] + [(f"{m}  (CER {100 * totals[m][0] / max(totals[m][1], 1):.1f}%)", outs[m]) for m in METHODS]
-    for ax, (title, im) in zip(axes.ravel(), panels):
-        ax.imshow(im, cmap="gray", vmin=0, vmax=255)
-        for ln in lines.to_dict("records"):
-            ax.add_patch(Rectangle((ln['x'], ln['y']), ln['w'], ln['h'], fill=False, ec="red", lw=0.8))
-        ax.set_title(title)
-        ax.axis("off")
-    fig.suptitle(f"Demo trên ảnh thật OSR {image_id} (khung đỏ = dòng bị biên bóng cắt)")
-    fig.tight_layout()
-    path = out_dir / f"{image_id}.png"
-    fig.savefig(path, dpi=100)
-    plt.close(fig)
+    try:
+        panels = [("Ảnh có bóng (đầu vào)", s)] + [(f"{m}  (CER {100 * totals[m][0] / max(totals[m][1], 1):.1f}%)", outs[m]) for m in METHODS]
+        for ax, (title, im) in zip(axes.ravel(), panels):
+            ax.imshow(im, cmap="gray", vmin=0, vmax=255)
+            for ln in lines.to_dict("records"):
+                ax.add_patch(Rectangle((int(ln["x"]), int(ln["y"])), int(ln["w"]), int(ln["h"]), fill=False, ec="red", lw=0.8))
+            ax.set_title(title)
+            ax.axis("off")
+        fig.suptitle(f"Demo trên ảnh thật OSR {image_id} (khung đỏ = dòng bị biên bóng cắt)")
+        fig.tight_layout()
+        path = out_dir / f"{image_id}.png"
+        fig.savefig(path, dpi=100)
+    finally:
+        plt.close(fig)
     print(f"\nĐã lưu hình: {path.relative_to(ROOT)}")
 
 

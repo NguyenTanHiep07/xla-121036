@@ -9,7 +9,6 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import numpy as np
 import pandas as pd
 import yaml
 
@@ -41,17 +40,19 @@ def part_a_angle(df: pd.DataFrame, theta_star: float) -> tuple[str, pd.DataFrame
     out = out.reset_index()
 
     fig, ax = plt.subplots(figsize=(7, 4))
-    for m in ["B3_FIXED", "P_CENTERED", "P", "MORPH"]:
-        ax.plot(out["goc"].astype(str), out[f"lech_{m}_%"], marker="o", label=m)
-    ax.axhline(0, color="k", lw=0.6)
-    ax.set_xlabel("Góc biên bóng so với trục ảnh (độ)")
-    ax.set_ylabel("Sai lệch nền phía tối (%)")
-    ax.set_title(f"E4a — Sai lệch nền theo góc biên (dự đoán θ* = {theta_star:.1f}°)")
-    ax.legend()
-    ax.grid(alpha=0.3)
-    fig.tight_layout()
-    fig.savefig(E4 / "e4a_goc_bien.png", dpi=120)
-    plt.close(fig)
+    try:
+        for m in ["B3_FIXED", "P_CENTERED", "P", "MORPH"]:
+            ax.plot(out["goc"].astype(str), out[f"lech_{m}_%"], marker="o", label=m)
+        ax.axhline(0, color="k", lw=0.6)
+        ax.set_xlabel("Góc biên bóng so với trục ảnh (độ)")
+        ax.set_ylabel("Sai lệch nền phía tối (%)")
+        ax.set_title(f"E4a — Sai lệch nền theo góc biên (dự đoán θ* = {theta_star:.1f}°)")
+        ax.legend()
+        ax.grid(alpha=0.3)
+        fig.tight_layout()
+        fig.savefig(E4 / "e4a_goc_bien.png", dpi=120)
+    finally:
+        plt.close(fig)
     return write_table(out, E4 / "e4a_goc_bien", "E4a — Theo góc biên bóng (quan sát, eval)"), out
 
 
@@ -74,23 +75,26 @@ def part_b_penumbra(lines: pd.DataFrame, cfg: dict, noise_ab: tuple[float, float
     rows = []
     for (b, m), g in raw.groupby(["blur", "method"]):
         rows.append({"blur_sigma": b, "method": m, "vien_chuyen_px_trung_vi": g["penumbra_run"].median(),
-                     "CER_%": 100 * corpus_cer(g["pred"].fillna("").tolist(), g["ref_text"].tolist()),
+                     "CER_%": 100 * corpus_cer(g["pred"].fillna("").astype(str).tolist(), g["ref_text"].astype(str).tolist()),
                      "lech_nen_toi_%": 100 * g["dark_bias"].median()})
     tab = pd.DataFrame(rows)
     fig, (a1, a2) = plt.subplots(1, 2, figsize=(13, 4))
-    for m, g in tab.groupby("method"):
-        a1.plot(g["vien_chuyen_px_trung_vi"], g["lech_nen_toi_%"], marker="o", label=m)
-        a2.plot(g["vien_chuyen_px_trung_vi"], g["CER_%"], marker="o", label=m)
-    a1.set_ylabel("Sai lệch nền phía tối (%)")
-    a2.set_ylabel("CER gộp (%)")
-    for a in (a1, a2):
-        a.set_xlabel("Độ rộng viền chuyển W (px, đo lại sau khi làm rộng)")
-        a.grid(alpha=0.3)
-        a.legend()
-    fig.suptitle("E4b — Làm rộng viền chuyển có kiểm soát trên ảnh thật (eval, dòng bị biên cắt)")
-    fig.tight_layout()
-    fig.savefig(E4 / "e4b_vien_chuyen.png", dpi=120)
-    plt.close(fig)
+    try:
+        for m, g in tab.groupby("method"):
+            g = g.sort_values("blur_sigma")
+            a1.plot(g["vien_chuyen_px_trung_vi"], g["lech_nen_toi_%"], marker="o", label=m)
+            a2.plot(g["vien_chuyen_px_trung_vi"], g["CER_%"], marker="o", label=m)
+        a1.set_ylabel("Sai lệch nền phía tối (%)")
+        a2.set_ylabel("CER gộp (%)")
+        for a in (a1, a2):
+            a.set_xlabel("Độ rộng viền chuyển W (px, đo lại sau khi làm rộng)")
+            a.grid(alpha=0.3)
+            a.legend()
+        fig.suptitle("E4b — Làm rộng viền chuyển có kiểm soát trên ảnh thật (eval, dòng bị biên cắt)")
+        fig.tight_layout()
+        fig.savefig(E4 / "e4b_vien_chuyen.png", dpi=120)
+    finally:
+        plt.close(fig)
     return write_table(tab, E4 / "e4b_vien_chuyen", "E4b — Làm rộng viền chuyển (có kiểm soát)"), tab
 
 
@@ -99,7 +103,7 @@ def part_c_depth(lines: pd.DataFrame, cfg: dict, noise_ab: tuple[float, float], 
     rows = []
     for (gm, m), g in raw.groupby(["gamma", "method"]):
         rows.append({"gamma": gm, "method": m, "C_trung_binh": g["C_run"].mean(),
-                     "CER_%": 100 * corpus_cer(g["pred"].fillna("").tolist(), g["ref_text"].tolist()),
+                     "CER_%": 100 * corpus_cer(g["pred"].fillna("").astype(str).tolist(), g["ref_text"].astype(str).tolist()),
                      "dong_dung_%": 100 * g["exact"].mean()})
     tab = pd.DataFrame(rows)
     breaks = {}
@@ -108,18 +112,20 @@ def part_c_depth(lines: pd.DataFrame, cfg: dict, noise_ab: tuple[float, float], 
         over = g[g["CER_%"] > cer_break]
         breaks[m] = None if over.empty else float(over["C_trung_binh"].iloc[0])
     fig, ax = plt.subplots(figsize=(8, 4.5))
-    for m, g in tab.groupby("method"):
-        g = g.sort_values("gamma")
-        ax.plot(g["C_trung_binh"], g["CER_%"], marker="o", label=m)
-    ax.axhline(cer_break, color="r", ls="--", lw=0.8, label=f"ngưỡng gãy {cer_break:.0f}%")
-    ax.set_xlabel("C trung bình của các dòng (đo lại sau khi làm đậm)")
-    ax.set_ylabel("CER gộp (%)")
-    ax.set_title("E4c — Làm đậm bóng có kiểm soát trên ảnh thật (eval, dòng bị biên cắt)")
-    ax.legend()
-    ax.grid(alpha=0.3)
-    fig.tight_layout()
-    fig.savefig(E4 / "e4c_do_dam.png", dpi=120)
-    plt.close(fig)
+    try:
+        for m, g in tab.groupby("method"):
+            g = g.sort_values("gamma")
+            ax.plot(g["C_trung_binh"], g["CER_%"], marker="o", label=m)
+        ax.axhline(cer_break, color="r", ls="--", lw=0.8, label=f"ngưỡng gãy {cer_break:.0f}%")
+        ax.set_xlabel("C trung bình của các dòng (đo lại sau khi làm đậm)")
+        ax.set_ylabel("CER gộp (%)")
+        ax.set_title("E4c — Làm đậm bóng có kiểm soát trên ảnh thật (eval, dòng bị biên cắt)")
+        ax.legend()
+        ax.grid(alpha=0.3)
+        fig.tight_layout()
+        fig.savefig(E4 / "e4c_do_dam.png", dpi=120)
+    finally:
+        plt.close(fig)
     return write_table(tab, E4 / "e4c_do_dam", "E4c — Làm đậm bóng (có kiểm soát)"), tab, breaks
 
 

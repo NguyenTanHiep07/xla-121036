@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import csv
 import json
-import zlib
+import os
 import sys
+import tempfile
+import zlib
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -24,6 +26,7 @@ MAX_CONTROL_LINES = 3
 
 
 def detect_orientation(gt_path: Path) -> int:
+    cv2.setNumThreads(1)
     g = cv2.imread(str(gt_path), cv2.IMREAD_GRAYSCALE)
     if g is None:
         raise FileNotFoundError(gt_path)
@@ -75,6 +78,7 @@ def categorize(st: dict[str, float]) -> str:
 
 
 def process_image(args: tuple[PairPaths, int]) -> list[dict]:
+    cv2.setNumThreads(1)
     p, deg = args
     s, g, mask = load_pair(p, deg)
     maps = illumination_maps(s, g, mask)
@@ -99,7 +103,7 @@ def process_image(args: tuple[PairPaths, int]) -> list[dict]:
         cat = categorize(st)
         if cat == "other":
             continue
-        pen, ang, coh = boundary_geometry(maps.a_norm, box)
+        pen, ang, coh = boundary_geometry(maps.a_norm, box) if cat == "boundary" else (float("nan"), float("nan"), float("nan"))
         row = {
             "image_id": p.image_id,
             "doc_id": p.doc_id,
@@ -111,9 +115,9 @@ def process_image(args: tuple[PairPaths, int]) -> list[dict]:
             "shadow_frac": round(st["shadow_frac"], 4),
             "a_lo": round(st["a_lo"], 4),
             "a_hi": round(st["a_hi"], 4),
-            "penumbra_px": round(pen, 2) if cat == "boundary" else "",
-            "angle_deg": round(ang, 2) if cat == "boundary" else "",
-            "angle_coherence": round(coh, 3) if cat == "boundary" else "",
+            "penumbra_px": round(pen, 2) if cat == "boundary" and np.isfinite(pen) else "",
+            "angle_deg": round(ang, 2) if cat == "boundary" and np.isfinite(ang) else "",
+            "angle_coherence": round(coh, 3) if cat == "boundary" and np.isfinite(coh) else "",
             "gt_sharpness": round(float(cv2.Laplacian(g[y0:y1, x0:x1], cv2.CV_64F).var()), 1),
             "ref_conf": round(ln["conf_mean"], 1),
             "ref_text": ln["text"],
@@ -133,15 +137,20 @@ def main() -> None:
     docs = sorted({p.doc_id for p in pairs})
     first_gt = {d: next(p.gt for p in pairs if p.doc_id == d) for d in docs}
 
-    if ORIENTATION_FILE.exists():
-        orient = {k: int(v) for k, v in json.loads(ORIENTATION_FILE.read_text()).items()}
-    else:
-        with ProcessPoolExecutor() as ex:
-            orient = dict(zip(docs, ex.map(detect_orientation, [first_gt[d] for d in docs])))
-        ORIENTATION_FILE.write_text(json.dumps(orient, indent=1, sort_keys=True))
+    workers = int(os.environ.get("OCR_WORKERS", os.cpu_count() or 1))
+    orient = (
+        {k: int(v) for k, v in json.loads(ORIENTATION_FILE.read_text(encoding="utf-8")).items()}
+        if ORIENTATION_FILE.exists()
+        else {}
+    )
+    missing_docs = [d for d in docs if d not in orient]
+    if missing_docs:
+        with ProcessPoolExecutor(max_workers=workers) as ex:
+            orient.update(zip(missing_docs, ex.map(detect_orientation, [first_gt[d] for d in missing_docs])))
+        ORIENTATION_FILE.write_text(json.dumps(orient, indent=1, sort_keys=True), encoding="utf-8")
     print("Hướng trang:", orient)
 
-    with ProcessPoolExecutor() as ex:
+    with ProcessPoolExecutor(max_workers=workers) as ex:
         results = list(ex.map(process_image, [(p, orient[p.doc_id]) for p in pairs], chunksize=2))
     rows = [r for res in results for r in res]
 
@@ -158,10 +167,17 @@ def main() -> None:
               "shadow_frac", "a_lo", "a_hi", "penumbra_px", "angle_deg", "angle_coherence", "gt_sharpness",
               "ref_conf", "ref_text"]
     rows.sort(key=lambda r: r["line_id"])
-    with open(MANIFEST_FILE, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=fields)
-        w.writeheader()
-        w.writerows(rows)
+    MANIFEST_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=MANIFEST_FILE.parent, suffix=".csv", delete=False) as tmp:
+        tmp_path = Path(tmp.name)
+    try:
+        with tmp_path.open("w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=fields)
+            w.writeheader()
+            w.writerows(rows)
+        tmp_path.replace(MANIFEST_FILE)
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
     print(f"Đã ghi {len(rows)} dòng vào {MANIFEST_FILE}")
     for split in ("dev", "eval"):

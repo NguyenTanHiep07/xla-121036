@@ -5,7 +5,6 @@ from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "src"), str(Path(__file__).resolve().parents[1])]
 
-import cv2
 import matplotlib
 
 matplotlib.use("Agg")
@@ -64,15 +63,17 @@ def figure_intermediates(cfg: dict, dev: pd.DataFrame) -> None:
         ("Ảnh không bóng (chỉ để tham chiếu)", g, "gray"),
     ]
     fig, axes = plt.subplots(4, 3, figsize=(15, 13))
-    for ax, (title, im, cmap) in zip(axes.ravel(), panels):
-        kw = {"vmin": -0.5, "vmax": 0.5} if cmap == "coolwarm" else {}
-        ax.imshow(im, cmap=cmap, **kw)
-        ax.set_title(title, fontsize=10)
-        ax.axis("off")
-    fig.suptitle(f"E2 — Ảnh trung gian từng bước của P (dev, ảnh {img_id})", fontsize=13)
-    fig.tight_layout()
-    fig.savefig(E2 / "e2_anh_trung_gian_P.png", dpi=110)
-    plt.close(fig)
+    try:
+        for ax, (title, im, cmap) in zip(axes.ravel(), panels):
+            kw = {"vmin": -0.5, "vmax": 0.5} if cmap == "coolwarm" else {}
+            ax.imshow(im, cmap=cmap, **kw)
+            ax.set_title(title, fontsize=10)
+            ax.axis("off")
+        fig.suptitle(f"E2 — Ảnh trung gian từng bước của P (dev, ảnh {img_id})", fontsize=13)
+        fig.tight_layout()
+        fig.savefig(E2 / "e2_anh_trung_gian_P.png", dpi=110)
+    finally:
+        plt.close(fig)
 
 
 def figure_sweep_crops(cfg_base: dict, dev: pd.DataFrame, sweep_tab: pd.DataFrame) -> None:
@@ -87,22 +88,25 @@ def figure_sweep_crops(cfg_base: dict, dev: pd.DataFrame, sweep_tab: pd.DataFram
         sweeps = [sid for sid in SWEEPS if sid.startswith("P.") == is_proposed]
         columns = 1 + max(len(SWEEPS[sid][2]) for sid in sweeps)
         fig, axes = plt.subplots(len(sweeps), columns, figsize=(4 * columns, 2.2 * len(sweeps)))
-        for r, sid in enumerate(sweeps):
-            key, par, values = SWEEPS[sid]
-            axes[r, 0].imshow(s[ys, xs], cmap="gray", vmin=0, vmax=255)
-            axes[r, 0].set_title(f"{ln['line_id']} · C={ln['C']:.2f}", fontsize=9)
-            for c, v in enumerate(values, start=1):
-                config = with_overrides(cfg_base, key, **{par: v})
-                out, _, _ = build_methods(config)[METHOD_OF[key]](s)
-                row = sweep_tab[(sweep_tab["sweep"] == sid) & (sweep_tab["value"] == str(v))].iloc[0]
-                axes[r, c].imshow(out[ys, xs], cmap="gray", vmin=0, vmax=255)
-                axes[r, c].set_title(f"{sid}={v} · CER dev {row['CER_%']:.2f}%", fontsize=9)
-            for ax in axes[r]:
-                ax.axis("off")
-        fig.suptitle("E2 — Cùng một dòng minh họa, CER gộp trên toàn bộ dòng biên của dev")
-        fig.tight_layout()
-        fig.savefig(E2 / f"{filename}.png", dpi=110)
-        plt.close(fig)
+        try:
+            axes = np.atleast_2d(axes)
+            for r, sid in enumerate(sweeps):
+                key, par, values = SWEEPS[sid]
+                axes[r, 0].imshow(s[ys, xs], cmap="gray", vmin=0, vmax=255)
+                axes[r, 0].set_title(f"{ln['line_id']} · C={ln['C']:.2f}", fontsize=9)
+                for c, v in enumerate(values, start=1):
+                    config = with_overrides(cfg_base, key, **{par: v})
+                    out, _, _ = build_methods(config)[METHOD_OF[key]](s)
+                    row = sweep_tab[(sweep_tab["sweep"] == sid) & (sweep_tab["value"] == str(v))].iloc[0]
+                    axes[r, c].imshow(out[ys, xs], cmap="gray", vmin=0, vmax=255)
+                    axes[r, c].set_title(f"{sid}={v} · CER dev {row['CER_%']:.2f}%", fontsize=9)
+                for ax in axes[r]:
+                    ax.axis("off")
+            fig.suptitle("E2 — Cùng một dòng minh họa, CER gộp trên toàn bộ dòng biên của dev")
+            fig.tight_layout()
+            fig.savefig(E2 / f"{filename}.png", dpi=110)
+        finally:
+            plt.close(fig)
 
 
 def main() -> None:
