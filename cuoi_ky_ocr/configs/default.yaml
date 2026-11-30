@@ -1,0 +1,14 @@
+B2_SAUVOLA: {radius: 15, k: 0.2}
+B3_FIXED: {window: 39, q: 90.0}
+MORPH: {kernel: 11}
+P:
+  w_large: 39
+  w_small: 17
+  q: 90.0
+  q_probe: 72.0
+  probe_window: 21
+  probe_sigma: 2.5
+  tau_low: 0.9
+  tau_high: 2.4
+  peak_guard: 0.75
+  l_ref: 235.0
