@@ -1,0 +1,8 @@
+written_at: "2026-11-29 12:36"
+based_on: "outputs/e2_params/locked_config.yaml + outputs/calibration_dev.yaml (chỉ dev)"
+q: 90.0
+theta_star_deg: 21.8
+depth_break_C_range: [0.985, 0.995]
+break_cer_percent: 10.0
+penumbra_prediction: "Sai lệch nền phía tối của B3 giảm dần khi viền chuyển W rộng ra; của P giữ trong khoảng ±3% với mọi W; chênh CER giữa B3 và P co lại khi W tăng."
+angle_prediction: "Sai lệch nền phía tối của P gần 0 khi góc biên < 21.8°, tăng rõ ở các nhóm góc > 21.8°; lợi thế của P so với P_CENTERED thu hẹp ở góc lớn."

@@ -4,6 +4,7 @@ Bài tập lớn môn Xử lý ảnh & Thị giác máy tính (121036).
 
 - `bai_tap.ipynb`: notebook nộp bài
 - `images/`: ảnh thử dùng chung
+- `cuoi_ky_ocr/`: đồ án cuối kỳ, đọc dòng chữ in khi biên bóng đổ cắt ngang dòng (xem [README](cuoi_ky_ocr/README.md))
 
 Nhánh: `feature/phanA`, `feature/clahe`, `feature/integral`, `feature/hough` → gộp vào `main`.
 
