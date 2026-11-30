@@ -265,3 +265,132 @@ def test_eval_signature_handles_empty_osr_dir_and_missing_lock(tmp_path, monkeyp
     monkeypatch.setattr("experiments.common.LOCKED_CONFIG", missing_lock)
     with pytest.raises(FileNotFoundError, match="Chạy E2"):
         ev.input_signature()
+
+
+@pytest.mark.parametrize("theta", [0.0, 90.0, 180.0, 270.0])
+def test_directional_half_window_all_four_cardinal_orientations(theta: float) -> None:
+    img = oblique_step(theta, size=81, dark=90.0, lit=230.0)
+    c = img.shape[0] // 2
+    rad = np.radians(theta)
+    py = int(round(c + 2 * np.sin(rad)))
+    px = int(round(c + 2 * np.cos(rad)))
+    assert directional_half_window(img, 17, 90.0)[py, px] == pytest.approx(90.0, abs=1.0)
+
+
+@pytest.mark.parametrize("size,q", [(1, 0), (4, 0), (4, 50), ((6, 9), 0), ((8, 12), 100)])
+def test_sliding_percentile_even_and_boundary_quantiles_match_scipy(size: int | tuple[int, int], q: float) -> None:
+    from scipy.ndimage import percentile_filter
+
+    img = np.random.default_rng(7).integers(0, 256, (19, 27), dtype=np.uint8)
+    np.testing.assert_array_equal(sliding_percentile(img, size, q), percentile_filter(img, q, size=size))
+    img_f = img.astype(np.float64)
+    np.testing.assert_allclose(sliding_percentile(img_f, size, q), percentile_filter(img_f, q, size=size))
+
+
+def test_ensure_gray_uint8_and_constant_otsu_and_sauvola() -> None:
+    from shadow_ocr.baselines import b2_sauvola, ensure_gray_uint8
+
+    dirty = np.array([[np.nan, -10.0, 127.6, np.inf, -np.inf]], dtype=np.float64)
+    np.testing.assert_array_equal(ensure_gray_uint8(dirty), [[0, 0, 128, 255, 0]])
+    flat = np.full((16, 16), 120, dtype=np.uint8)
+    assert otsu_threshold(flat) == 0
+    out, b_hat, inter = b2_sauvola(flat, radius=3, k=0.2, r_dyn=128.0)
+    assert b_hat is None and out.dtype == np.uint8
+    np.testing.assert_array_equal(out, 255)
+    np.testing.assert_array_equal(inter["sauvola_threshold"], int(np.clip(120 * 0.8, 0, 255)))
+
+
+def test_physics_illumination_stats_bias_and_fourfold_boundary_geometry() -> None:
+    from shadow_ocr.physics import (
+        boundary_geometry,
+        dark_side_bias,
+        illumination_maps,
+        line_shadow_stats,
+        lit_offset,
+    )
+
+    gt = np.full((80, 120), 220, dtype=np.uint8)
+    gt[30:50, 20:100] = 30
+    gt[35:45, 25:95] = 220
+    mask = np.zeros_like(gt, dtype=np.uint8)
+    mask[:, 60:] = 1
+    atten = np.where(mask == 1, 0.5, 1.0)
+    shadow = np.round(gt.astype(np.float64) * atten).astype(np.uint8)
+    maps = illumination_maps(shadow, gt, mask, sigma=1.5)
+    assert maps.lit_level == pytest.approx(1.0, abs=0.05)
+    stats = line_shadow_stats(maps, (20, 20, 80, 40))
+    assert stats["C"] == pytest.approx(0.5, abs=0.05)
+    assert 0.35 < stats["shadow_frac"] < 0.65
+    b_over = maps.b_true.copy()
+    b_over[:, 60:75] *= 1.2
+    off = lit_offset(b_over, maps, mask)
+    assert off == pytest.approx(0.0, abs=1e-6)
+    bias = dark_side_bias(b_over, maps, (40, 20, 40, 40), off, band_px=15)
+    assert bias == pytest.approx(0.2, abs=0.05)
+
+    w0, th0, coh0 = boundary_geometry(np.ones((30, 30)), (2, 2, 20, 20))
+    assert np.isnan(w0) and np.isnan(th0) and coh0 == 0.0
+    y, x = np.mgrid[0:80, 0:80]
+    for deg in (28.0, 62.0, 118.0, 152.0):
+        rad = np.deg2rad(deg)
+        ramp = 0.2 + 0.006 * (x * np.cos(rad) + y * np.sin(rad))
+        _, theta, coh = boundary_geometry(ramp, (10, 10, 60, 60), margin=0)
+        assert theta == pytest.approx(28.0, abs=1.0) and coh > 0.9
+
+
+def test_alternatives_and_bootstrap_validation() -> None:
+    from shadow_ocr.alternatives import clahe, morph_bilateral, retinex
+
+    img = oblique_step(0.0, size=61, dark=90.0, lit=220.0).astype(np.uint8)
+    for fn in (morph_bilateral, retinex, clahe):
+        out, b_hat, _ = fn(img)
+        assert out.shape == img.shape and out.dtype == np.uint8
+        if fn is not clahe:
+            assert b_hat is not None and b_hat.shape == img.shape
+
+    v = np.array([1.0, 2.0])
+    w = np.array([10.0, 20.0])
+    g = np.array(["a", "b"])
+    with pytest.raises(ValueError):
+        bootstrap_ci_by_group(v, np.array([0.0, 10.0]), g)
+    with pytest.raises(ValueError):
+        bootstrap_ci_by_group(np.array([np.nan, 1.0]), w, g)
+    with pytest.raises(ValueError):
+        bootstrap_ci_by_group(v, w, g, n_boot=0)
+    with pytest.raises(ValueError):
+        bootstrap_ci_by_group(v.reshape(2, 1), w, g)
+
+
+def test_ocr_helpers_and_dataset_edge_cases(monkeypatch, tmp_path) -> None:
+    from io import BytesIO
+    from PIL import Image
+    from shadow_ocr import ocr
+    from shadow_ocr.dataset import PairPaths, decode_image_bytes, load_pair, rotate
+
+    assert ocr.normalize_text("  ‘ﬁle’   “ﬂow” — a|b\n\tc ") == "'file' \"flow\" - aIb c"
+    crop = np.full((10, 20), 200, dtype=np.uint8)
+    prep = ocr.prepare_line(crop)
+    assert prep.shape == ((10 + 12) * 3, (20 + 12) * 3)
+
+    monkeypatch.setattr(ocr.pytesseract, "image_to_string", lambda *a, **kw: "hello\fworld")
+    assert ocr.read_lines([crop, crop]) == ["hello", "world"]
+    monkeypatch.setattr(ocr.pytesseract, "image_to_string", lambda *a, **kw: "single_output")
+    assert ocr.read_lines([crop, crop]) == ["single_output", "single_output"]
+
+    rect = np.arange(6, dtype=np.uint8).reshape(2, 3)
+    np.testing.assert_array_equal(rotate(rect, 0), rect)
+    np.testing.assert_array_equal(rotate(rect, 360), rect)
+    np.testing.assert_array_equal(rotate(rotate(rect, 90), -90), rect)
+    np.testing.assert_array_equal(rotate(rotate(rect, 180), 180), rect)
+
+    buf16 = BytesIO()
+    Image.fromarray(np.array([[0, 256 * 80, 65535]], dtype=np.uint16)).save(buf16, format="PNG")
+    np.testing.assert_array_equal(decode_image_bytes(buf16.getvalue()), [[0, 80, 255]])
+
+    with pytest.raises(ValueError, match="64 megapixel"):
+        monkeypatch.setattr(Image, "open", lambda *a, **kw: (_ for _ in ()).throw(Image.DecompressionBombError("bomb")))
+        decode_image_bytes(b"fake")
+
+    missing = PairPaths("001_001", "001", tmp_path / "s.jpg", tmp_path / "g.jpg", tmp_path / "m.png")
+    with pytest.raises(FileNotFoundError):
+        load_pair(missing, 0)
