@@ -179,3 +179,140 @@ def test_adaptive_psm_switches_to_psm6_on_fragmented_columns_and_falls_back_to_1
     monkeypatch.setattr(auto_ocr, "_recognize", recognize_fragmented)
     assert auto_ocr.read_upload_page(image, "").text == "Nhiều năm qua, đồng thời"
     assert calls2 == [("vie", 3), ("vie", 6)]
+
+
+def test_clean_line_words_preserves_symbols_and_rejects_bar_as_letter():
+    pytest.importorskip("langid")
+    from demo.auto_ocr import _clean_line_words
+
+    bar_only, _ = _clean_line_words([(50.0, "|")])
+    assert bar_only == ""
+    trimmed, _ = _clean_line_words([(50.0, "|"), (94.0, "Chữ"), (95.0, "Việt"), (50.0, "|")])
+    assert trimmed == "Chữ Việt"
+    email, _ = _clean_line_words([(68.0, "a@b.vn")])
+    assert email == "a@b.vn"
+    humidity, _ = _clean_line_words([(68.0, "độ"), (68.0, "ẩm"), (80.0, "≤"), (68.0, "60%")])
+    assert humidity == "độ ẩm ≤ 60%"
+    noise, _ = _clean_line_words([(60.0, "«#"), (61.0, "~")])
+    assert noise == ""
+
+
+def test_tsv_layout_distinguishes_two_columns_from_fragmented_single_column(tmp_path, monkeypatch):
+    pytest.importorskip("langid")
+    from demo import auto_ocr
+
+    header = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+    two_col_rows = (
+        "5\t1\t1\t1\t1\t1\t50\t40\t120\t30\t95\tCột\n"
+        "5\t1\t1\t1\t1\t2\t180\t40\t120\t30\t95\ttrái\n"
+        "5\t1\t2\t1\t1\t1\t650\t42\t120\t30\t95\tCột\n"
+        "5\t1\t2\t1\t1\t2\t780\t42\t120\t30\t95\tphải\n"
+    )
+    two_col_tsv = tmp_path / "two_col.tsv"
+    two_col_tsv.write_text(header + two_col_rows, encoding="utf-8")
+    txt, _, short_paras, multi_col, frag = auto_ocr._parse_tsv_details(two_col_tsv)
+    assert txt == "Cột trái\n\nCột phải"
+    assert short_paras == 2 and multi_col is True and frag is False
+
+    frag_rows = (
+        "5\t1\t1\t1\t1\t1\t50\t40\t300\t30\t95\tNhiều\n"
+        "5\t1\t1\t1\t1\t2\t360\t40\t150\t30\t90\tnặ\n"
+        "5\t1\t2\t1\t1\t1\t120\t50\t280\t30\t92\tm\n"
+        "5\t1\t2\t1\t1\t2\t410\t50\t140\t30\t94\tqua,\n"
+    )
+    frag_tsv = tmp_path / "frag.tsv"
+    frag_tsv.write_text(header + frag_rows, encoding="utf-8")
+    _, _, _, multi_col2, frag2 = auto_ocr._parse_tsv_details(frag_tsv)
+    assert multi_col2 is False and frag2 is True
+
+    calls = []
+
+    def fake_rec_two_col(path, lang, config, psm=3):
+        calls.append(psm)
+        return auto_ocr.PageResult("Cột trái\n\nCột phải", False, 95.0, 2, True, False)
+
+    monkeypatch.setattr(auto_ocr, "_recognize", fake_rec_two_col)
+    res_two_col, chosen = auto_ocr._recognize_adaptive_psm(tmp_path / "p.png", "vie", [], True)
+    assert chosen == 3 and calls == [3] and res_two_col.multi_column is True
+
+    calls_frag = []
+
+    def fake_rec_frag(path, lang, config, psm=3):
+        calls_frag.append(psm)
+        if psm == 3:
+            return auto_ocr.PageResult("Nhiều nặ\n\nm qua,", False, 92.0, 0, False, True)
+        return auto_ocr.PageResult("Nhiều năm qua,", False, 94.0, 0, False, False)
+
+    monkeypatch.setattr(auto_ocr, "_recognize", fake_rec_frag)
+    res_frag, chosen_frag = auto_ocr._recognize_adaptive_psm(tmp_path / "p.png", "vie", [], True)
+    assert chosen_frag == 6 and calls_frag == [3, 6] and res_frag.text == "Nhiều năm qua,"
+
+
+def test_upload_edge_images_and_jpeg_corrupt_handling():
+    pytest.importorskip("streamlit")
+    from demo import app, auto_ocr
+
+    buf = BytesIO()
+    Image.new("RGB", (60, 40), (240, 240, 240)).save(buf, format="JPEG")
+    jpg = decode_image_bytes(buf.getvalue())
+    assert jpg is not None and jpg.shape == (40, 60)
+    assert decode_image_bytes(b"not-an-image") is None
+
+    params = {"w_large": 39, "w_small": 25, "q": 90.0, "q_probe": 72.0, "probe_window": 21, "probe_sigma": 2.5, "tau_low": 0.9, "tau_high": 4.8, "peak_guard": 0.75, "l_ref": 235.0}
+    for arr in (
+        np.full((10, 10), 255, dtype=np.uint8),
+        np.zeros((10, 10), dtype=np.uint8),
+        np.full((140, 140), 255, dtype=np.uint8),
+    ):
+        restored = app.restore_upload(arr, params)
+        gray, restored = app.auto_upright(arr, restored, set())
+        skew = app.estimate_skew_deg(restored)
+        assert skew == 0.0
+        straight = app.apply_deskew(restored, skew)
+        ocr_img = app.prepare_upload_ocr(straight)
+        assert ocr_img.ndim == 2 and ocr_img.dtype == np.uint8 and ocr_img.size > 0
+        res = auto_ocr.read_upload_page(ocr_img, "")
+        assert res.text == "" and res.uncertain is False
+
+
+def test_sample_mode_renders_cer_katex_and_table(tmp_path, monkeypatch):
+    pytest.importorskip("streamlit")
+    import pandas as pd
+    from streamlit.testing.v1 import AppTest
+    from demo import app
+    from shadow_ocr import ocr
+
+    shadow_path = tmp_path / "011_011.jpg"
+    Image.new("L", (120, 80), 235).save(shadow_path, format="JPEG")
+    pair = SimpleNamespace(image_id="011_011", doc_id="011", shadow=shadow_path)
+    lines_df = pd.DataFrame(
+        {
+            "image_id": ["011_011", "011_011"],
+            "category": ["boundary", "boundary"],
+            "rotation": [0, 0],
+            "line_id": ["011_011_L00", "011_011_L01"],
+            "x": [10, 10],
+            "y": [10, 40],
+            "w": [100, 100],
+            "h": [20, 20],
+            "ref_text": ["hello", "world"],
+        }
+    )
+    monkeypatch.setattr(app, "sample_lines", lambda: lines_df)
+    monkeypatch.setattr(app, "list_pairs", lambda: [pair])
+    monkeypatch.setattr(ocr, "read_lines", lambda crops: ["hello", "worId"])
+
+    def render():
+        from demo.app import main
+
+        main()
+
+    at = AppTest.from_function(render).run()
+    assert not at.exception and not at.error
+    assert list(at.radio[0].options) == ["Ảnh mẫu", "Tải ảnh lên"]
+    assert at.selectbox[0].value == "011_011"
+    assert any("10,00%" in c.value for c in at.caption)
+    assert at.code[0].value == "hello\nworId"
+    assert len(at.latex) == 3
+    assert "CER" in at.latex[2].value
+    assert list(at.dataframe[0].value["Số lỗi"]) == [0, 1]

@@ -34,7 +34,7 @@ VIE_BEST_URL = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/e1
 VIE_SHA256 = "b6b49293d95d0b6dbd8780174627e82c75be957b6f4ed9862155540d6b00bb45"
 MIN_BEST_VIE_BYTES = 2_000_000
 MAX_UPLOAD_SIDE = 2400
-BG_WORK_SIDE = 1000
+BG_WORK_SIDE = 1400
 OCR_TARGET_SIDE = 2410
 OCR_MAX_SIDE = 3600
 TARGET_GLYPH_PX = 30.0
@@ -174,7 +174,7 @@ def auto_upright(gray: np.ndarray, restored: np.ndarray, system_langs: set[str])
         conf = float(osd.get("orientation_conf", 0.0))
         if deg in (90, 180, 270) and conf >= 3.0:
             return rotate(gray, deg), rotate(restored, deg)
-    except pytesseract.TesseractError:
+    except (pytesseract.TesseractError, ValueError, TypeError):
         pass
     return gray, restored
 
