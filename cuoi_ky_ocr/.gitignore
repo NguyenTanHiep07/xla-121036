@@ -9,9 +9,6 @@ __pycache__/
 # Bộ ảnh OSR tải về (giấy phép AGPL-3.0 của repo gốc — không phát tán lại; chạy scripts/download_osr.py)
 data/external/
 
-# Ảnh tự chụp chưa công bố
-data/private/
-
 *.zip
 .DS_Store
 

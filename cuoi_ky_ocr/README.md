@@ -2,8 +2,6 @@
 
 Bài cuối kỳ Xử lý ảnh và Thị giác máy tính (121036). Pipeline nhận một trang xám có bóng, ước lượng nền giấy, chuẩn hóa cường độ rồi dùng Tesseract để đọc chữ tiếng Anh. Ảnh sạch, mặt nạ và hộp dòng dùng cho đánh giá trên OSR.
 
-[Giao thức dữ liệu](data/README.md) · [Dự đoán ghi trước](configs/du_doan_diem_gay.md) · [Khai báo AI](KHAI_BAO_AI.md)
-
 ## Chạy trên máy hiện tại
 
 Trong terminal ở thư mục gốc xla-121036, chạy:
