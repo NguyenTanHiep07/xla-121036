@@ -12,7 +12,7 @@ cd cuoi_ky_ocr
 .venv/bin/python -m streamlit run demo/app.py
 ```
 
-Demo terminal in nhãn, chuỗi OCR và số lỗi từng phương pháp rồi lưu ảnh so sánh vào `outputs/demo/`. Trên giao diện web, chọn ảnh mẫu OSR hoặc chọn **Tải ảnh lên** (hỗ trợ JPEG/PNG/WebP; trên điện thoại, hộp chọn tệp của trình duyệt cho phép chụp ảnh bằng camera). Demo tự khử bóng bằng P, tự xoay thẳng dòng chữ bị nghiêng, hiển thị ảnh gốc cạnh ảnh đã xử lý và văn bản có thể sao chép. Ảnh OSR hiển thị các dòng bị biên bóng cắt cùng tỉ lệ lỗi ký tự (CER) và mục **Cách tính** bên dưới. Với ảnh tải lên, demo dùng mô hình tiếng Việt chuẩn `tessdata_best` (đọc đầy đủ dấu tiếng Việt lẫn từ tiếng Anh xen kẽ như tiêu đề, tên riêng) và tự chuyển sang mô hình tiếng Anh khi cả trang thuần tiếng Anh, đồng thời lọc bỏ nhiễu ngoài vùng chữ.
+Demo terminal in nhãn, chuỗi OCR và số lỗi từng phương pháp rồi lưu ảnh so sánh vào `outputs/demo/`. Trên giao diện web, chọn ảnh mẫu OSR hoặc chọn **Tải ảnh lên** (hỗ trợ JPEG/PNG/WebP; trên điện thoại, hộp chọn tệp của trình duyệt cho phép chụp ảnh bằng camera). Demo tự khử bóng bằng P, tự xoay thẳng dòng chữ bị nghiêng, nắn thẳng dòng chữ bị cong khi trang giấy uốn, hiển thị ảnh gốc cạnh ảnh đã xử lý và văn bản có thể sao chép. Ảnh OSR hiển thị các dòng bị biên bóng cắt cùng tỉ lệ lỗi ký tự (CER) và mục **Cách tính** bên dưới. Với ảnh tải lên, demo dùng mô hình tiếng Việt chuẩn `tessdata_best` (đọc đầy đủ dấu tiếng Việt lẫn từ tiếng Anh xen kẽ như tiêu đề, tên riêng) và tự chuyển sang mô hình tiếng Anh khi cả trang thuần tiếng Anh, đồng thời lọc bỏ nhiễu ngoài vùng chữ.
 
 ## Cài trên máy mới
 

@@ -113,6 +113,10 @@ def _clean_line_entries(
         max(b[2] for _, _, b in filtered),
         max(b[3] for _, _, b in filtered),
     )
+    words = text.split()
+    junk = sum(1 for w in words if not any(ch.isalnum() for ch in w) or (len(w) == 1 and not w.isdigit() and w not in _VALID_SINGLE_WORDS))
+    if len(words) >= 4 and junk >= 0.5 * len(words):
+        return "", [], None
     if len(filtered) >= 4 and alpha_ratio >= 0.75 and not has_odd_sym:
         if mean_conf < 25.0:
             return "", [], None
@@ -124,11 +128,6 @@ def _clean_line_entries(
     if (alpha_ratio < 0.5 or len(non_space) <= 3) and max(confs) < 55.0:
         return "", [], None
     return text, confs, merged_box
-
-
-def _clean_line_words(items: list[tuple[float, str]]) -> tuple[str, list[float]]:
-    text, confs, _ = _clean_line_entries([(conf, word, (0, 0, 0, 0)) for conf, word in items])
-    return text, confs
 
 
 def _analyze_layout(block_boxes: dict[int, tuple[int, int, int, int]], line_heights: list[int]) -> tuple[bool, bool]:
@@ -210,11 +209,6 @@ def _parse_tsv_details(tsv_path: Path) -> tuple[str, list[float], int, bool, boo
     short_paras = sum(1 for p in paragraphs if "\n" not in p and len(p) <= 12)
     multi_column, fragmented = _analyze_layout(block_boxes, line_heights)
     return "\n\n".join(paragraphs).strip(), kept_scores, short_paras, multi_column, fragmented
-
-
-def _parse_tsv_text(tsv_path: Path) -> tuple[str, list[float], int]:
-    text, scores, short_paras, _, _ = _parse_tsv_details(tsv_path)
-    return text, scores, short_paras
 
 
 def _recognize(image: Path, language: str, config: list[str], psm: int = 3) -> PageResult:

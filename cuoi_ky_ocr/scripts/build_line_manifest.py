@@ -17,7 +17,7 @@ import pytesseract
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from shadow_ocr import ocr
-from shadow_ocr.dataset import MANIFEST_FILE, ORIENTATION_FILE, PairPaths, list_pairs, load_pair, rotate
+from shadow_ocr.dataset import MANIFEST_FILE, ORIENTATION_FILE, PairPaths, list_pairs, load_orientation, load_pair, rotate
 from shadow_ocr.physics import boundary_geometry, illumination_maps, line_shadow_stats
 
 SEED = 121036
@@ -138,11 +138,7 @@ def main() -> None:
     first_gt = {d: next(p.gt for p in pairs if p.doc_id == d) for d in docs}
 
     workers = int(os.environ.get("OCR_WORKERS", os.cpu_count() or 1))
-    orient = (
-        {k: int(v) for k, v in json.loads(ORIENTATION_FILE.read_text(encoding="utf-8")).items()}
-        if ORIENTATION_FILE.exists()
-        else {}
-    )
+    orient = load_orientation() if ORIENTATION_FILE.exists() else {}
     missing_docs = [d for d in docs if d not in orient]
     if missing_docs:
         with ProcessPoolExecutor(max_workers=workers) as ex:

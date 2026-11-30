@@ -120,24 +120,29 @@ def test_pure_english_detection_keeps_mixed_vietnamese_in_vie(text, expected):
     assert _is_pure_english(text) is expected
 
 
+def _clean_words(items: list[tuple[float, str]]) -> tuple[str, list[float]]:
+    from demo.auto_ocr import _clean_line_entries
+
+    text, confs, _ = _clean_line_entries([(conf, word, (0, 0, 0, 0)) for conf, word in items])
+    return text, confs
+
+
 def test_clean_line_words_keeps_valid_single_words_and_prices_while_stripping_noise():
     pytest.importorskip("langid")
-    from demo.auto_ocr import _clean_line_words
-
-    line, confs = _clean_line_words([(12.0, ">"), (35.0, "A"), (93.0, "Range"), (95.0, "of"), (32.0, "ở"), (15.0, "|")])
+    line, confs = _clean_words([(12.0, ">"), (35.0, "A"), (93.0, "Range"), (95.0, "of"), (32.0, "ở"), (15.0, "|")])
     assert line == "A Range of ở"
     assert len(confs) == 4
-    price, _ = _clean_line_words([(68.0, "50.000₫")])
+    price, _ = _clean_words([(68.0, "50.000₫")])
     assert price == "50.000₫"
-    noise, _ = _clean_line_words([(10.0, "nN"), (8.0, "⁄"), (14.0, "?"), (18.0, "é")])
+    noise, _ = _clean_words([(10.0, "nN"), (8.0, "⁄"), (14.0, "?"), (18.0, "é")])
     assert noise == ""
-    slash, _ = _clean_line_words([(92.0, "/")])
+    slash, _ = _clean_words([(92.0, "/")])
     assert slash == ""
 
 
 def test_deskew_estimates_tilted_text_lines():
     pytest.importorskip("streamlit")
-    from demo.app import estimate_skew_deg
+    from demo.pipeline import estimate_skew_deg
 
     canvas = Image.new("L", (600, 700), 235)
     draw = ImageDraw.Draw(canvas)
@@ -183,18 +188,20 @@ def test_adaptive_psm_switches_to_psm6_on_fragmented_columns_and_falls_back_to_1
 
 def test_clean_line_words_preserves_symbols_and_rejects_bar_as_letter():
     pytest.importorskip("langid")
-    from demo.auto_ocr import _clean_line_words
-
-    bar_only, _ = _clean_line_words([(50.0, "|")])
+    bar_only, _ = _clean_words([(50.0, "|")])
     assert bar_only == ""
-    trimmed, _ = _clean_line_words([(50.0, "|"), (94.0, "Chữ"), (95.0, "Việt"), (50.0, "|")])
+    trimmed, _ = _clean_words([(50.0, "|"), (94.0, "Chữ"), (95.0, "Việt"), (50.0, "|")])
     assert trimmed == "Chữ Việt"
-    email, _ = _clean_line_words([(68.0, "a@b.vn")])
+    email, _ = _clean_words([(68.0, "a@b.vn")])
     assert email == "a@b.vn"
-    humidity, _ = _clean_line_words([(68.0, "độ"), (68.0, "ẩm"), (80.0, "≤"), (68.0, "60%")])
+    humidity, _ = _clean_words([(68.0, "độ"), (68.0, "ẩm"), (80.0, "≤"), (68.0, "60%")])
     assert humidity == "độ ẩm ≤ 60%"
-    noise, _ = _clean_line_words([(60.0, "«#"), (61.0, "~")])
+    noise, _ = _clean_words([(60.0, "«#"), (61.0, "~")])
     assert noise == ""
+    halo = [(70.0, w) for w in ["-", "x", "~", "ị", "`", "~", "4", "z", "ˆ", "li"]]
+    assert _clean_words(halo)[0] == ""
+    short_words, _ = _clean_words([(90.0, w) for w in ["và", "ở", "đó", "có", "-", "ai"]])
+    assert short_words == "và ở đó có - ai"
 
 
 def test_tsv_layout_distinguishes_two_columns_from_fragmented_single_column(tmp_path, monkeypatch):
@@ -249,8 +256,8 @@ def test_tsv_layout_distinguishes_two_columns_from_fragmented_single_column(tmp_
 
 
 def test_upload_edge_images_and_jpeg_corrupt_handling():
-    pytest.importorskip("streamlit")
-    from demo import app, auto_ocr
+    from demo import auto_ocr
+    from demo import pipeline as app
 
     buf = BytesIO()
     Image.new("RGB", (60, 40), (240, 240, 240)).save(buf, format="JPEG")
@@ -316,3 +323,54 @@ def test_sample_mode_renders_cer_katex_and_table(tmp_path, monkeypatch):
     assert len(at.latex) == 3
     assert "CER" in at.latex[2].value
     assert list(at.dataframe[0].value["Số lỗi"]) == [0, 1]
+
+
+def _text_page(columns: int, curve: float) -> np.ndarray:
+    page = np.full((700, 1000), 235, np.uint8)
+    width = 1000 // columns
+    for c in range(columns):
+        for i in range(8):
+            text = "Milano ribbed fabric that is smooth" if columns == 1 else "Milano ribbed fabric"
+            cv2.putText(page, text, (40 + c * width, 120 + 60 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.8, 30, 1, cv2.LINE_AA)
+    if not curve:
+        return page
+    h, w = page.shape
+    xs = np.tile(np.arange(w, dtype=np.float32), (h, 1))
+    ys = np.arange(h, dtype=np.float32)[:, None] + curve * ((xs - w / 2) / (w / 2)) ** 2
+    return cv2.remap(page, xs, ys.astype(np.float32), cv2.INTER_LINEAR, borderValue=235)
+
+
+def _max_line_bend(img: np.ndarray, glyph_h: float) -> float:
+    from demo.pipeline import _line_offsets, _text_lines
+
+    fits = [_line_offsets(cx, cy, glyph_h) for cx, cy in _text_lines(img, glyph_h)]
+    return max(float(np.abs(f[3]).max()) for f in fits if f is not None)
+
+
+@pytest.mark.parametrize("columns", [1, 2])
+def test_dewarp_page_straightens_curved_lines_and_keeps_layout(columns):
+    from demo.pipeline import dewarp_page
+
+    curved = _text_page(columns, 40.0)
+    flat = dewarp_page(curved, 13.0)
+    assert flat is not None and flat.shape == curved.shape and flat.dtype == np.uint8
+    assert _max_line_bend(flat, 13.0) < 0.3 * _max_line_bend(curved, 13.0)
+
+
+def test_dewarp_page_skips_flat_vertical_empty_and_invalid_pages():
+    from demo.pipeline import dewarp_page
+
+    assert dewarp_page(_text_page(1, 0.0), 13.0) is None
+    assert dewarp_page(_text_page(2, 0.0), 13.0) is None
+    assert dewarp_page(np.ascontiguousarray(_text_page(1, 40.0).T), 13.0) is None
+    assert dewarp_page(np.full((300, 300), 235, np.uint8), 13.0) is None
+    assert dewarp_page(_text_page(1, 40.0), float("nan")) is None
+    assert dewarp_page(_text_page(1, 40.0), None) is None
+
+
+def test_upload_ocr_input_falls_back_without_text():
+    from demo import pipeline as app
+
+    blank = np.full((200, 200), 235, np.uint8)
+    out = app.upload_ocr_input(blank)
+    assert out.ndim == 2 and out.dtype == np.uint8 and out.size > 0
