@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import hashlib
+import http.client
 import os
 import shlex
+import shutil
 import sys
 import tempfile
 import urllib.request
@@ -14,24 +17,23 @@ import pytesseract
 import streamlit as st
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
+sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
+from demo.auto_ocr import read_upload_page
 from shadow_ocr.baselines import division_normalize
 from shadow_ocr.dataset import MANIFEST_FILE, decode_image_bytes, list_pairs, rotate
 from shadow_ocr.methods import load_config
-from shadow_ocr.metrics import corpus_cer
+from shadow_ocr.metrics import cer_counts
 from shadow_ocr.proposed import estimate_background_p, p_method
 
 LOCKED = ROOT / "outputs" / "e2_params" / "locked_config.yaml"
 LOCAL_TESSDATA = ROOT / "data" / "external" / "tessdata"
-VIE_BEST_URL = "https://github.com/tesseract-ocr/tessdata_best/raw/main/vie.traineddata"
+VIE_BEST_URL = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/e12c65a915945e4c28e237a9b52bc4a8f39a0cec/vie.traineddata"
+VIE_SHA256 = "b6b49293d95d0b6dbd8780174627e82c75be957b6f4ed9862155540d6b00bb45"
 MIN_BEST_VIE_BYTES = 2_000_000
 MAX_UPLOAD_SIDE = 2400
 BG_WORK_SIDE = 1000
-OCR_TARGET_SIDE = 3200
-
-st.set_page_config(page_title="Đọc chữ dưới bóng đổ", layout="centered")
-st.html(Path(__file__).with_name("style.css"))
+OCR_TARGET_SIDE = 2410
 
 
 def sample_lines() -> pd.DataFrame:
@@ -41,6 +43,9 @@ def sample_lines() -> pd.DataFrame:
         keep_default_na=False,
         na_values={k: [""] for k in ("penumbra_px", "angle_deg", "angle_coherence")},
     )
+    required = {"image_id", "category", "rotation", "line_id", "x", "y", "w", "h", "ref_text"}
+    if not required.issubset(rows.columns):
+        raise ValueError("Manifest thiếu cột mô tả ảnh, vùng chữ hoặc nhãn.")
     return rows.loc[rows["category"] == "boundary"]
 
 
@@ -57,14 +62,39 @@ def read_sample() -> tuple[np.ndarray, pd.DataFrame]:
     gray = cv2.imread(str(pair.shadow), cv2.IMREAD_GRAYSCALE) if pair else None
     if gray is None:
         raise FileNotFoundError(image_id)
-    return rotate(gray, int(lines["rotation"].iloc[0])), lines
+    if lines["rotation"].nunique() != 1 or lines["line_id"].duplicated().any():
+        raise ValueError("Hướng ảnh hoặc mã dòng trong manifest không nhất quán.")
+    angle = pd.to_numeric(lines["rotation"].iloc[0])
+    if angle not in (0, 90, 180, 270):
+        raise ValueError("Hướng ảnh trong manifest phải là 0°, 90°, 180° hoặc 270°.")
+    gray = rotate(gray, int(angle))
+    h, w = gray.shape
+    boxes = lines[["x", "y", "w", "h"]].apply(pd.to_numeric)
+    if not (np.isfinite(boxes).all().all() and boxes.eq(np.floor(boxes)).all().all()):
+        raise ValueError("Tọa độ dòng trong manifest phải là số nguyên.")
+    if (
+        (boxes["x"] < 0)
+        | (boxes["y"] < 0)
+        | (boxes["w"] <= 0)
+        | (boxes["h"] <= 0)
+        | (boxes["x"] + boxes["w"] > w)
+        | (boxes["y"] + boxes["h"] > h)
+    ).any():
+        raise ValueError("Vùng chữ trong manifest vượt kích thước ảnh đã xoay.")
+    if not lines["ref_text"].str.len().sum():
+        raise ValueError("Các dòng của ảnh mẫu thiếu văn bản tham chiếu.")
+    return gray, lines
 
 
 def read_upload() -> np.ndarray:
-    upload = st.file_uploader("Chọn ảnh tài liệu", type=["jpg", "jpeg", "png", "webp"])
-    if upload is None:
+    photo = st.file_uploader("Chọn ảnh tài liệu", type=["jpg", "jpeg", "png", "webp"])
+    if photo is None:
         st.stop()
-    gray = decode_image_bytes(upload.getvalue())
+    try:
+        gray = decode_image_bytes(photo.getvalue())
+    except ValueError as error:
+        st.error(str(error))
+        st.stop()
     if gray is None or gray.size == 0:
         st.error("Tệp này chưa đọc được. Hãy chọn một ảnh JPEG, PNG hoặc WebP khác.")
         st.stop()
@@ -75,29 +105,30 @@ def read_upload() -> np.ndarray:
     return gray
 
 
-def ensure_vie_model(system_langs: set[str]) -> tuple[bool, str]:
-    td = os.environ.get("TESSDATA_PREFIX")
-    if td:
+def vietnamese_config(system_langs: set[str]) -> str:
+    td = os.environ.get("TESSDATA_PREFIX", "")
+    if "vie" in system_langs and td:
         sys_vie = Path(td) / "vie.traineddata"
         if sys_vie.is_file() and sys_vie.stat().st_size >= MIN_BEST_VIE_BYTES:
-            return True, ""
+            return ""
     cached = LOCAL_TESSDATA / "vie.traineddata"
-    if not (cached.is_file() and cached.stat().st_size >= MIN_BEST_VIE_BYTES):
-        try:
-            LOCAL_TESSDATA.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(dir=LOCAL_TESSDATA, suffix=".tmp", delete=False) as tmp:
-                tmp_path = Path(tmp.name)
-            with urllib.request.urlopen(VIE_BEST_URL, timeout=15) as resp:
-                tmp_path.write_bytes(resp.read())
-            if tmp_path.stat().st_size >= MIN_BEST_VIE_BYTES:
-                tmp_path.replace(cached)
-            else:
-                tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-    if cached.is_file() and cached.stat().st_size >= MIN_BEST_VIE_BYTES:
-        return True, f"--tessdata-dir {shlex.quote(str(LOCAL_TESSDATA))} "
-    return ("vie" in system_langs), ""
+    config = f"--tessdata-dir {shlex.quote(str(LOCAL_TESSDATA))} "
+    if cached.is_file():
+        with cached.open("rb") as model:
+            if hashlib.file_digest(model, "sha256").hexdigest() == VIE_SHA256:
+                return config
+    if "vie" in system_langs and not td:
+        return ""
+    LOCAL_TESSDATA.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=LOCAL_TESSDATA) as folder:
+        path = Path(folder) / cached.name
+        with urllib.request.urlopen(VIE_BEST_URL, timeout=15) as response, path.open("wb") as out:
+            shutil.copyfileobj(response, out)
+        with path.open("rb") as model:
+            if hashlib.file_digest(model, "sha256").hexdigest() != VIE_SHA256:
+                raise OSError("Tệp mô hình tải về không đầy đủ.")
+        path.replace(cached)
+    return config
 
 
 def restore_upload(gray: np.ndarray, params: dict) -> np.ndarray:
@@ -125,80 +156,196 @@ def auto_upright(gray: np.ndarray, restored: np.ndarray, system_langs: set[str])
     return gray, restored
 
 
-def prepare_upload_ocr(restored: np.ndarray) -> np.ndarray:
-    scale = min(2.5, max(1.0, OCR_TARGET_SIDE / max(restored.shape)))
-    up = cv2.resize(restored, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC) if scale > 1.0 else restored
-    blur = cv2.GaussianBlur(up, (0, 0), 1.2)
-    return np.clip(np.round(1.6 * up.astype(np.float64) - 0.6 * blur.astype(np.float64)), 0, 255).astype(np.uint8)
+def estimate_skew_deg(restored: np.ndarray, max_deg: float = 18.0) -> float:
+    if min(restored.shape) < 120:
+        return 0.0
+    scale = min(1.0, 900 / max(restored.shape))
+    sm = (
+        cv2.resize(restored, (max(1, round(restored.shape[1] * scale)), max(1, round(restored.shape[0] * scale))), interpolation=cv2.INTER_AREA)
+        if scale < 1.0
+        else restored
+    )
+    h, w = sm.shape
+    roi = sm[h // 10 : h - h // 10, w // 10 : w - w // 10]
+    if roi.size == 0:
+        return 0.0
+    bh = cv2.morphologyEx(roi, cv2.MORPH_BLACKHAT, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21)))
+    otsu_t, _ = cv2.threshold(bh, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+    thr = (bh > max(20.0, float(otsu_t))).astype(np.float32)
+    if float(thr.sum()) < 80.0:
+        return 0.0
+    rh, rw = thr.shape
+    center = (rw / 2.0, rh / 2.0)
+
+    def profile_energy(ang: float) -> float:
+        mat = cv2.getRotationMatrix2D(center, ang, 1.0)
+        rot = cv2.warpAffine(thr, mat, (rw, rh), flags=cv2.INTER_LINEAR, borderValue=0)
+        proj = rot.sum(axis=1)
+        return float(np.sum(np.diff(proj) ** 2))
+
+    base = profile_energy(0.0)
+    coarse = np.arange(-max_deg, max_deg + 0.01, 1.0)
+    best = float(coarse[int(np.argmax([profile_energy(float(a)) for a in coarse]))])
+    fine = np.arange(max(-max_deg, best - 1.0), min(max_deg, best + 1.0) + 0.01, 0.2)
+    best = float(fine[int(np.argmax([profile_energy(float(a)) for a in fine]))])
+    if abs(best) < 0.6 or profile_energy(best) < 1.12 * max(base, 1e-6):
+        return 0.0
+    return best
 
 
-st.title("Đọc chữ dưới bóng đổ")
-st.caption("Khử bóng và nhận dạng chữ in tiếng Việt, tiếng Anh trên ảnh tài liệu.")
-source = st.radio("Nguồn ảnh", ["Ảnh mẫu", "Tải ảnh lên"], horizontal=True, label_visibility="collapsed")
-lines = pd.DataFrame()
-upload_lang = "eng"
-extra_cfg = ""
-system_langs: set[str] = {"eng"}
+def deskew_page(restored: np.ndarray, fill: int = 235) -> np.ndarray:
+    angle = estimate_skew_deg(restored)
+    if abs(angle) < 0.6:
+        return restored
+    h, w = restored.shape
+    rad = np.deg2rad(abs(angle))
+    new_w = max(w, int(round(w * np.cos(rad) + h * np.sin(rad))))
+    new_h = max(h, int(round(h * np.cos(rad) + w * np.sin(rad))))
+    mat = cv2.getRotationMatrix2D((w / 2.0, h / 2.0), angle, 1.0)
+    mat[0, 2] += (new_w - w) / 2.0
+    mat[1, 2] += (new_h - h) / 2.0
+    return cv2.warpAffine(
+        restored, mat, (new_w, new_h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=fill
+    )
 
-if source == "Ảnh mẫu":
-    try:
-        gray, lines = read_sample()
-    except FileNotFoundError:
-        st.info("Để dùng ảnh mẫu, chạy python scripts/download_osr.py và kiểm tra manifest. Bạn cũng có thể chọn Tải ảnh lên.")
-        st.stop()
-else:
-    try:
-        from shadow_ocr import ocr as _ocr_setup
 
-        system_langs = set(pytesseract.get_languages())
-    except Exception:
-        system_langs = {"eng"}
-    has_vie, vie_cfg = ensure_vie_model(system_langs)
-    if has_vie:
-        choice = st.radio("Ngôn ngữ tài liệu", ["Tiếng Việt", "Tiếng Anh"], horizontal=True, label_visibility="collapsed")
-        if choice == "Tiếng Việt":
-            upload_lang = "vie"
-            extra_cfg = vie_cfg
-    else:
-        st.caption("Chưa có dữ liệu ngôn ngữ vie; đang đọc bằng tiếng Anh.")
-    gray = read_upload()
+def prepare_upload_ocr(restored: np.ndarray, fill: int = 235) -> np.ndarray:
+    padded = cv2.copyMakeBorder(restored, 24, 24, 24, 24, cv2.BORDER_CONSTANT, value=fill)
+    straight = deskew_page(padded, fill=fill)
+    scale = min(2.4, max(1.0, OCR_TARGET_SIDE / max(straight.shape)))
+    return cv2.resize(straight, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC) if scale > 1.0 else straight
 
-params = load_config(LOCKED if LOCKED.is_file() else ROOT / "configs" / "default.yaml")["P"]
-cer = None
-with st.spinner("Đang đọc chữ…"):
-    try:
-        from shadow_ocr import ocr
-    except RuntimeError as error:
-        st.error(str(error))
-        st.stop()
-    if not lines.empty:
-        restored = p_method(gray, params)[0]
-    else:
-        restored = restore_upload(gray, params)
-        gray, restored = auto_upright(gray, restored, system_langs)
-    try:
+
+def show_calculation(
+    params: dict, lines: pd.DataFrame, predicted: list[str], errors: list[int], total: int, percent: str, shape: tuple[int, ...]
+) -> None:
+    with st.expander("Cách tính", expanded=False):
+        st.markdown("**Khử bóng**")
+        if not LOCKED.is_file():
+            st.caption("Đang dùng cấu hình mặc định vì chưa có cấu hình khóa từ E2.")
+        st.latex(r"\hat B=(1-w)L_1+wL_2")
+        st.write(
+            f"Nền lớn L₁ lấy phân vị {params['q']:g}% trong cửa sổ {params['w_large']} × {params['w_large']}. "
+            f"Nền nhỏ L₂ lấy giá trị thấp nhất từ bốn nửa cửa sổ hướng ở kích thước {params['w_small']}, "
+            f"rồi làm mượt và giữ sàn bằng {params['peak_guard']:g} lần ước lượng tương ứng ở phân vị 98%. "
+            f"Trọng số w tăng về phía nền nhỏ khi độ lớn gradient của nền thăm dò tăng "
+            f"qua khoảng {params['tau_low']:g} đến {params['tau_high']:g}, sau đó được lan rộng và làm mượt."
+        )
+        st.latex(
+            r"\begin{aligned}u &="
+            rf"\frac{{{params['l_ref']:g}\,S}}{{\max(\hat B,1)}}"
+            r"\\ I &= \operatorname{clip}(\operatorname{round}(u),0,255)\end{aligned}"
+        )
+        st.caption("S là mức xám ban đầu, B̂ là nền giấy ước lượng và I là mức xám sau khử bóng.")
         if lines.empty:
-            raw_text = pytesseract.image_to_string(
-                prepare_upload_ocr(restored), lang=upload_lang, config=f"{extra_cfg}--oem 1 --psm 3"
+            if max(shape) > BG_WORK_SIDE:
+                st.write(f"Nền được ước lượng ở cạnh dài {BG_WORK_SIDE} px rồi nội suy về kích thước ảnh đang xử lý.")
+            st.write(
+                "Trước khi nhận dạng toàn trang, ảnh được tự động xoay thẳng dòng chữ, phóng lên độ phân giải đọc "
+                "và làm nét nhẹ rồi lọc bỏ các vùng nhiễu không phải chữ. Ảnh tải lên chưa có văn bản tham chiếu để tính CER."
             )
-            content = "\n".join(ocr.normalize_text(ln) for ln in raw_text.splitlines()).strip()
-        else:
-            boxes = lines[["x", "y", "w", "h"]].to_numpy(dtype=int)
-            predicted = ocr.read_lines([restored[y:y + h, x:x + w] for x, y, w, h in boxes])
-            content = "\n".join(predicted).strip()
-            cer = corpus_cer(predicted, lines["ref_text"].tolist())
-    except (pytesseract.TesseractError, pytesseract.TesseractNotFoundError) as error:
-        st.error(f"Tesseract chưa đọc được ảnh. Kiểm tra bộ ngôn ngữ {upload_lang} và đường dẫn TESSERACT_CMD. {error}")
-        st.stop()
+            return
+        st.markdown("**Tỉ lệ lỗi ký tự (CER)**")
+        st.write(
+            "Từng dòng được so với nhãn OCR từ ảnh sạch. Mỗi lần chèn, xóa hoặc thay một ký tự "
+            "tính một lỗi. Mẫu số là tổng số ký tự nhãn, kể cả khoảng trắng."
+        )
+        latex_percent = percent.replace(",", "{,}")
+        st.latex(rf"\mathrm{{CER}}=\frac{{{sum(errors)}}}{{{total}}}\times100\%={latex_percent}\%")
+        st.dataframe(
+            pd.DataFrame(
+                {
+                    "Dòng": lines["line_id"].tolist(),
+                    "Nhãn từ ảnh sạch": lines["ref_text"].tolist(),
+                    "OCR": predicted,
+                    "Số lỗi": errors,
+                }
+            ),
+            hide_index=True,
+        )
 
-original, processed = st.columns(2)
-original.image(gray, caption="Ảnh gốc", width="stretch")
-processed.image(restored, caption="Sau khử bóng", width="stretch")
 
-st.subheader("Văn bản nhận dạng")
-if cer is not None:
-    st.caption(f"{len(lines)} dòng có biên bóng · Tỉ lệ lỗi ký tự so với nhãn mẫu {cer:.1%}".replace(".", ","))
-if content:
-    st.code(content, language=None, wrap_lines=True)
-else:
-    st.info("Không tìm thấy chữ. Hãy thử ảnh rõ nét hơn.")
+def main() -> None:
+    st.set_page_config(page_title="Đọc chữ dưới bóng đổ", layout="centered")
+    st.html(Path(__file__).with_name("style.css"))
+    st.title("Đọc chữ dưới bóng đổ")
+    st.caption("Khử bóng và tự động đọc chữ in tiếng Việt, tiếng Anh trên ảnh tài liệu.")
+    source = st.radio("Nguồn ảnh", ["Ảnh mẫu", "Tải ảnh lên"], horizontal=True, label_visibility="collapsed")
+    lines = pd.DataFrame()
+    uncertain = False
+    lang = "eng"
+    if source == "Ảnh mẫu":
+        try:
+            gray, lines = read_sample()
+        except FileNotFoundError:
+            st.info("Để dùng ảnh mẫu, chạy python scripts/download_osr.py và kiểm tra manifest. Bạn cũng có thể chọn Tải ảnh lên.")
+            st.stop()
+        except ValueError as error:
+            st.error(f"Dữ liệu mẫu chưa hợp lệ. {error}")
+            st.stop()
+    else:
+        lang = "vie"
+        gray = read_upload()
+
+    params = load_config(LOCKED if LOCKED.is_file() else ROOT / "configs" / "default.yaml")["P"]
+    predicted: list[str] = []
+    errors: list[int] = []
+    total = 0
+    with st.spinner("Đang đọc chữ…"):
+        try:
+            from shadow_ocr import ocr
+
+            if lines.empty:
+                system_langs = set(pytesseract.get_languages())
+                if "eng" not in system_langs:
+                    st.error("Cần cài eng.traineddata cho Tesseract để đọc tiếng Anh và tiếng Việt.")
+                    st.stop()
+                english_only = False
+                try:
+                    extra_cfg = vietnamese_config(system_langs)
+                except (OSError, http.client.HTTPException):
+                    st.warning(
+                        "Chưa nạp được mô hình tiếng Việt. Kiểm tra kết nối rồi thử lại, "
+                        "hoặc cài vie.traineddata cho Tesseract."
+                    )
+                    st.button("Thử lại")
+                    if not st.button("Đọc riêng tiếng Anh"):
+                        st.stop()
+                    english_only = True
+                    extra_cfg = ""
+                restored = restore_upload(gray, params)
+                gray, restored = auto_upright(gray, restored, system_langs)
+                fill_val = int(round(float(params["l_ref"])))
+                ocr_img = prepare_upload_ocr(restored, fill=fill_val)
+                restored = deskew_page(restored, fill=fill_val)
+                result = read_upload_page(ocr_img, extra_cfg, english_only=english_only)
+                content, uncertain = result.text, result.uncertain
+            else:
+                restored = p_method(gray, params)[0]
+                boxes = lines[["x", "y", "w", "h"]].to_numpy(dtype=int)
+                predicted = ocr.read_lines([restored[y:y + h, x:x + w] for x, y, w, h in boxes])
+                content = "\n".join(predicted)
+                errors, total = cer_counts(predicted, lines["ref_text"].tolist())
+        except (OSError, RuntimeError, pytesseract.TesseractError, pytesseract.TesseractNotFoundError) as error:
+            st.error(f"Tesseract chưa đọc được ảnh. Kiểm tra ngôn ngữ {lang} và đường dẫn TESSERACT_CMD. {error}")
+            st.stop()
+
+    original, processed = st.columns(2)
+    original.image(gray, caption="Ảnh đầu vào", width="stretch")
+    processed.image(restored, caption="Sau khử bóng", width="stretch")
+
+    st.subheader("Văn bản nhận dạng")
+    percent = f"{100 * sum(errors) / total:.2f}".replace(".", ",") if total else ""
+    if total:
+        st.caption(f"{len(lines)} dòng có biên bóng · Tỉ lệ lỗi ký tự {percent}%")
+    if uncertain:
+        st.warning("OCR chưa chắc chắn về một số từ trong ảnh này. Hãy đối chiếu với ảnh gốc.")
+    if content.strip():
+        st.code(content, language=None, wrap_lines=True)
+    else:
+        st.info("Không tìm thấy chữ. Hãy thử ảnh rõ nét hơn.")
+    show_calculation(params, lines, predicted, errors, total, percent, gray.shape)
+
+
+if __name__ == "__main__":
+    main()

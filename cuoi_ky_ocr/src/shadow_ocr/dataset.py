@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 
 import cv2
 import numpy as np
+from PIL import Image, ImageOps
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 OSR_ROOT = PROJECT_ROOT / "data" / "external" / "osr"
@@ -64,18 +66,24 @@ def load_pair(p: PairPaths, deg: int) -> tuple[np.ndarray, np.ndarray, np.ndarra
 
 
 def decode_image_bytes(raw: bytes) -> np.ndarray | None:
-    if not raw:
-        return None
-    data = np.frombuffer(raw, np.uint8)
     try:
-        if raw.startswith(b"\x89PNG\r\n\x1a\n"):
-            im = cv2.imdecode(data, cv2.IMREAD_UNCHANGED)
-            if im is not None and im.ndim == 3 and im.shape[2] == 4:
-                maxv = 65535.0 if im.dtype == np.uint16 else 255.0
-                alpha = im[:, :, 3:4].astype(np.float64) / maxv
-                bgr = im[:, :, :3].astype(np.float64) / maxv * 255.0
-                comp = np.clip(np.round(bgr * alpha + 255.0 * (1.0 - alpha)), 0, 255).astype(np.uint8)
-                return cv2.cvtColor(comp, cv2.COLOR_BGR2GRAY)
-        return cv2.imdecode(data, cv2.IMREAD_GRAYSCALE)
-    except cv2.error:
+        with Image.open(BytesIO(raw), formats=("JPEG", "PNG", "WEBP")) as source:
+            if source.width * source.height > 64_000_000:
+                raise ValueError("Ảnh vượt quá 64 megapixel. Hãy thu nhỏ rồi tải lại.")
+            image = ImageOps.exif_transpose(source)
+            if image.mode.startswith("I;16") or image.mode == "I":
+                pixels = np.asarray(image, dtype=np.uint16)
+                gray = (pixels >> 8).astype(np.uint8)
+                if "transparency" in image.info:
+                    gray[pixels == image.info["transparency"]] = 255
+                return gray
+            if "A" in image.getbands() or "transparency" in image.info:
+                rgba = image.convert("RGBA")
+                paper = Image.new("L", image.size, 255)
+                paper.paste(rgba.convert("L"), mask=rgba.getchannel("A"))
+                return np.asarray(paper)
+            return np.asarray(image.convert("L"))
+    except Image.DecompressionBombError as error:
+        raise ValueError("Ảnh vượt quá 64 megapixel. Hãy thu nhỏ rồi tải lại.") from error
+    except (OSError, SyntaxError):
         return None

@@ -17,12 +17,17 @@ def levenshtein(a: str, b: str) -> int:
     return prev[-1]
 
 
-def corpus_cer(preds: Sequence[str], refs: Sequence[str]) -> float:
-    dist = sum(levenshtein(p, r) for p, r in zip(preds, refs, strict=True))
+def cer_counts(preds: Sequence[str], refs: Sequence[str]) -> tuple[list[int], int]:
+    distances = [levenshtein(p, r) for p, r in zip(preds, refs, strict=True)]
     total = sum(len(r) for r in refs)
     if total == 0:
         raise ValueError("CER cần ít nhất một ký tự tham chiếu.")
-    return dist / total
+    return distances, total
+
+
+def corpus_cer(preds: Sequence[str], refs: Sequence[str]) -> float:
+    distances, total = cer_counts(preds, refs)
+    return sum(distances) / total
 
 
 def bootstrap_ci_by_group(

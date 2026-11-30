@@ -11,9 +11,9 @@ Nhóm cần rà lại, sửa cho đúng thực tế và giữ tệp này trong b
 | Code | Viết lại `src/shadow_ocr/` (gộp bản "member" và "reference" cũ của P thành một bản duy nhất), `experiments/` (E1–E4) và `tests/`. |
 | Lý thuyết | Suy dẫn góc tới hạn θ* = arctan(4(1 − q)) của nửa cửa sổ, mô hình sai lệch nền theo độ rộng viền chuyển, dự đoán điểm gãy theo CNR. |
 
-## Lượt rà soát với Codex (OpenAI) và Antigravity (Gemini), 29/11/2026
+## Lượt rà soát với Codex (OpenAI) và Antigravity (Gemini), 29–30/11/2026
 
-Codex đối chiếu đề cuối kỳ, bài giảng và nguồn gốc OSR, sửa mã thí nghiệm (khớp nhiễu cảm biến bằng bình phương tối thiểu không âm `nnls`, bổ sung chữ ký dữ liệu/môi trường cho cache eval), kiểm tra nhãn trùng giữa các mã cảnh, chạy lại các phép đo và tinh gọn demo. Antigravity tiếp nối rà soát sâu toàn bộ công thức toán học và ca biên, hoàn tất chạy lại E4/eval/E1/E3 khi không tranh chấp CPU, bổ sung kiểm tra hợp lệ đầu vào, xử lý PNG có kênh alpha trên demo web và mở rộng kiểm thử đơn vị. Dự đoán và cấu hình đã lưu trước lượt rà soát được giữ nguyên để đối chiếu. Phân tích loại cảnh có nội dung trùng là kiểm tra bổ sung sau khi quan sát dữ liệu. Danh tính người kiểm nhãn và phân công thực tế cần do nhóm xác nhận.
+Codex đối chiếu đề cuối kỳ, bài giảng và nguồn gốc OSR, sửa mã thí nghiệm (khớp nhiễu cảm biến bằng bình phương tối thiểu không âm `nnls`, bổ sung chữ ký dữ liệu/môi trường cho cache eval), kiểm tra nhãn trùng giữa các mã cảnh, chạy lại các phép đo và bổ sung mục giải thích công thức `Cách tính` trên demo web. Antigravity tiếp nối rà soát sâu toàn bộ công thức toán học và ca biên, hoàn tất chạy lại E4/eval/E1/E3 khi không tranh chấp CPU, bổ sung tự xoay thẳng dòng chữ nghiêng (`deskew_page`), nhận dạng tiếng Việt chuẩn `tessdata_best` kèm lọc nhiễu ngoài vùng chữ (`auto_ocr.py`) và mở rộng bộ kiểm thử đơn vị (42 tests). Dự đoán và cấu hình đã lưu trước lượt rà soát được giữ nguyên để đối chiếu. Phân tích loại cảnh có nội dung trùng là kiểm tra bổ sung sau khi quan sát dữ liệu. Danh tính người kiểm nhãn và phân công thực tế cần do nhóm xác nhận.
 
 ## Phần nhóm phải tự làm và tự chịu trách nhiệm
 

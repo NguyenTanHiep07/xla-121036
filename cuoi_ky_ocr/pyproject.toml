@@ -21,6 +21,7 @@ dependencies = [
   "scipy>=1.10",
   "scikit-image>=0.22",
   "opencv-python-headless>=4.8",
+  "Pillow>=10.0",
   "pytesseract>=0.3.10",
   "PyYAML>=6.0",
   "matplotlib>=3.7",
@@ -30,7 +31,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=7.4", "pyright>=1.1.350", "pandas-stubs"]
-demo = ["streamlit>=1.49"]
+demo = ["streamlit>=1.59", "langid>=1.1.6,<2"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
