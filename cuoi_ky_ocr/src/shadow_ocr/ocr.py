@@ -11,6 +11,8 @@ import numpy as np
 import pytesseract
 
 OCR_SCALE = 3.0
+OCR_MAX_SIDE = 32767
+OCR_MAX_PIXELS = 64_000_000
 OCR_CONFIG = "--oem 1 --psm 7"
 
 _ASCII_MAP = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', "—": "-", "–": "-", "|": "I", "ﬁ": "fi", "ﬂ": "fl"})
@@ -19,10 +21,11 @@ _ASCII_MAP = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', "—
 def _setup_tesseract() -> None:
     cands = [os.environ.get("TESSERACT_CMD"), shutil.which("tesseract"), str(Path(sys.executable).parent / "tesseract")]
     for c in cands:
-        if c and Path(c).exists():
+        if c and Path(c).is_file():
             pytesseract.pytesseract.tesseract_cmd = c
-            if "TESSDATA_PREFIX" not in os.environ:
+            if not os.environ.get("TESSDATA_PREFIX"):
                 for td in (
+                    Path(c).parent.parent / "share" / "tessdata",
                     Path(c).resolve().parent.parent / "share" / "tessdata",
                     Path("/usr/share/tesseract-ocr/5/tessdata"),
                     Path("/usr/share/tesseract-ocr/4.00/tessdata"),
@@ -48,8 +51,20 @@ def normalize_text(s: str) -> str:
 
 
 def prepare_line(crop: np.ndarray) -> np.ndarray:
+    if crop.ndim != 2 or not crop.size:
+        raise ValueError("Ảnh dòng chữ phải là mảng xám 2D khác rỗng.")
+    if crop.dtype != np.uint8:
+        crop = np.clip(np.round(np.nan_to_num(crop.astype(np.float64), nan=0.0, posinf=255.0, neginf=0.0)), 0, 255).astype(np.uint8)
     pad = cv2.copyMakeBorder(crop, 6, 6, 6, 6, cv2.BORDER_REPLICATE)
-    return cv2.resize(pad, None, fx=OCR_SCALE, fy=OCR_SCALE, interpolation=cv2.INTER_CUBIC)
+    h, w = pad.shape
+    max_side = max(h, w)
+    if max_side * OCR_SCALE <= OCR_MAX_SIDE and (h * OCR_SCALE) * (w * OCR_SCALE) <= OCR_MAX_PIXELS:
+        return cv2.resize(pad, None, fx=OCR_SCALE, fy=OCR_SCALE, interpolation=cv2.INTER_CUBIC)
+    scale = min(OCR_SCALE, OCR_MAX_SIDE / max_side, float(np.sqrt(OCR_MAX_PIXELS / (h * w))))
+    new_w = max(1, min(OCR_MAX_SIDE, int(w * scale)))
+    new_h = max(1, min(OCR_MAX_SIDE, int(h * scale)))
+    interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_CUBIC
+    return cv2.resize(pad, (new_w, new_h), interpolation=interp)
 
 
 def read_line(crop: np.ndarray) -> str:

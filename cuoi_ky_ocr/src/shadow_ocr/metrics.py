@@ -18,8 +18,11 @@ def levenshtein(a: str, b: str) -> int:
 
 
 def cer_counts(preds: Sequence[str], refs: Sequence[str]) -> tuple[list[int], int]:
-    distances = [levenshtein(p, r) for p, r in zip(preds, refs, strict=True)]
-    total = sum(len(r) for r in refs)
+    distances: list[int] = []
+    total = 0
+    for p, r in zip(preds, refs, strict=True):
+        distances.append(levenshtein(p, r))
+        total += len(r)
     if total == 0:
         raise ValueError("CER cần ít nhất một ký tự tham chiếu.")
     return distances, total
@@ -35,13 +38,24 @@ def bootstrap_ci_by_group(
 ) -> tuple[float, float]:
     if values.ndim != 1 or values.shape != weights.shape or values.shape != groups.shape or not values.size:
         raise ValueError("Số lỗi, số ký tự và mã cảnh phải là ba dãy cùng độ dài khác 0.")
-    if (weights <= 0).any() or not np.isfinite(weights).all() or not np.isfinite(values).all() or n_boot < 1:
+    if (
+        isinstance(n_boot, bool)
+        or not isinstance(n_boot, (int, np.integer))
+        or n_boot < 1
+        or (weights <= 0).any()
+        or not np.isfinite(weights).all()
+        or not np.isfinite(values).all()
+    ):
         raise ValueError("Bootstrap cần dữ liệu hữu hạn, số ký tự và số lượt lấy mẫu dương.")
+    if np.issubdtype(groups.dtype, np.floating) and not np.isfinite(groups).all():
+        raise ValueError("Mã cảnh không được chứa NaN hoặc Inf.")
+    if groups.dtype == object and any(g is None or (isinstance(g, float) and not np.isfinite(g)) for g in groups):
+        raise ValueError("Mã cảnh không được chứa None, NaN hoặc Inf.")
     rng = np.random.default_rng(seed)
     uniq = np.unique(groups)
     idx_by_g = {g: np.flatnonzero(groups == g) for g in uniq}
     stats = []
-    for _ in range(n_boot):
+    for _ in range(int(n_boot)):
         pick = np.concatenate([idx_by_g[g] for g in rng.choice(uniq, size=len(uniq), replace=True)])
         stats.append(float(np.sum(values[pick]) / np.sum(weights[pick])))
     lo, hi = np.percentile(stats, [2.5, 97.5])
