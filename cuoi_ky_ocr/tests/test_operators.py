@@ -59,6 +59,9 @@ def test_ensure_gray_uint8_dtypes_and_dirty_values() -> None:
     np.testing.assert_array_equal(ensure_gray_uint8(f32), [[0, 255]])
     u8 = np.array([[10, 20]], dtype=np.uint8)
     assert ensure_gray_uint8(u8) is u8
+    raw_out, raw_bg, raw_inter = b0_raw(u8)
+    assert raw_bg is None and raw_inter == {} and raw_out is not u8
+    np.testing.assert_array_equal(raw_out, u8)
     with pytest.raises(ValueError):
         ensure_gray_uint8(np.array([[1 + 2j]]))
 
