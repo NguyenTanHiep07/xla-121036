@@ -3,8 +3,10 @@ from __future__ import annotations
 import hashlib
 import http.client
 import os
+import re
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 import urllib.request
@@ -34,6 +36,8 @@ MIN_BEST_VIE_BYTES = 2_000_000
 MAX_UPLOAD_SIDE = 2400
 BG_WORK_SIDE = 1000
 OCR_TARGET_SIDE = 2410
+OCR_MAX_SIDE = 3600
+TARGET_GLYPH_PX = 30.0
 
 
 def sample_lines() -> pd.DataFrame:
@@ -105,10 +109,26 @@ def read_upload() -> np.ndarray:
     return gray
 
 
-def vietnamese_config(system_langs: set[str]) -> str:
+def _system_tessdata_dir() -> Path | None:
     td = os.environ.get("TESSDATA_PREFIX", "")
-    if "vie" in system_langs and td:
-        sys_vie = Path(td) / "vie.traineddata"
+    if td and Path(td).is_dir():
+        return Path(td)
+    try:
+        info = subprocess.check_output(
+            [pytesseract.pytesseract.tesseract_cmd, "--list-langs"], stderr=subprocess.STDOUT, text=True
+        )
+        m = re.search(r'"([^"]+)"', info)
+        if m and Path(m.group(1)).is_dir():
+            return Path(m.group(1))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def vietnamese_config(system_langs: set[str]) -> str:
+    sys_dir = _system_tessdata_dir()
+    if "vie" in system_langs and sys_dir is not None:
+        sys_vie = sys_dir / "vie.traineddata"
         if sys_vie.is_file() and sys_vie.stat().st_size >= MIN_BEST_VIE_BYTES:
             return ""
     cached = LOCAL_TESSDATA / "vie.traineddata"
@@ -117,18 +137,21 @@ def vietnamese_config(system_langs: set[str]) -> str:
         with cached.open("rb") as model:
             if hashlib.file_digest(model, "sha256").hexdigest() == VIE_SHA256:
                 return config
-    if "vie" in system_langs and not td:
-        return ""
     LOCAL_TESSDATA.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=LOCAL_TESSDATA) as folder:
-        path = Path(folder) / cached.name
-        with urllib.request.urlopen(VIE_BEST_URL, timeout=15) as response, path.open("wb") as out:
-            shutil.copyfileobj(response, out)
-        with path.open("rb") as model:
-            if hashlib.file_digest(model, "sha256").hexdigest() != VIE_SHA256:
-                raise OSError("Tệp mô hình tải về không đầy đủ.")
-        path.replace(cached)
-    return config
+    try:
+        with tempfile.TemporaryDirectory(dir=LOCAL_TESSDATA) as folder:
+            path = Path(folder) / cached.name
+            with urllib.request.urlopen(VIE_BEST_URL, timeout=15) as response, path.open("wb") as out:
+                shutil.copyfileobj(response, out)
+            with path.open("rb") as model:
+                if hashlib.file_digest(model, "sha256").hexdigest() != VIE_SHA256:
+                    raise OSError("Tệp mô hình tải về không đầy đủ.")
+            path.replace(cached)
+        return config
+    except (OSError, http.client.HTTPException):
+        if "vie" in system_langs:
+            return ""
+        raise
 
 
 def restore_upload(gray: np.ndarray, params: dict) -> np.ndarray:
@@ -138,7 +161,7 @@ def restore_upload(gray: np.ndarray, params: dict) -> np.ndarray:
     h, w = gray.shape
     small = cv2.resize(gray, (max(1, round(w * scale)), max(1, round(h * scale))), interpolation=cv2.INTER_AREA)
     b_low, _ = estimate_background_p(small, params)
-    b_high = cv2.resize(b_low, (w, h), interpolation=cv2.INTER_CUBIC)
+    b_high = cv2.resize(b_low, (w, h), interpolation=cv2.INTER_LINEAR)
     return division_normalize(gray, b_high, float(params["l_ref"]))
 
 
@@ -161,7 +184,11 @@ def estimate_skew_deg(restored: np.ndarray, max_deg: float = 18.0) -> float:
         return 0.0
     scale = min(1.0, 900 / max(restored.shape))
     sm = (
-        cv2.resize(restored, (max(1, round(restored.shape[1] * scale)), max(1, round(restored.shape[0] * scale))), interpolation=cv2.INTER_AREA)
+        cv2.resize(
+            restored,
+            (max(1, round(restored.shape[1] * scale)), max(1, round(restored.shape[0] * scale))),
+            interpolation=cv2.INTER_AREA,
+        )
         if scale < 1.0
         else restored
     )
@@ -193,8 +220,7 @@ def estimate_skew_deg(restored: np.ndarray, max_deg: float = 18.0) -> float:
     return best
 
 
-def deskew_page(restored: np.ndarray, fill: int = 235) -> np.ndarray:
-    angle = estimate_skew_deg(restored)
+def apply_deskew(restored: np.ndarray, angle: float, fill: int = 235) -> np.ndarray:
     if abs(angle) < 0.6:
         return restored
     h, w = restored.shape
@@ -209,11 +235,37 @@ def deskew_page(restored: np.ndarray, fill: int = 235) -> np.ndarray:
     )
 
 
-def prepare_upload_ocr(restored: np.ndarray, fill: int = 235) -> np.ndarray:
-    padded = cv2.copyMakeBorder(restored, 24, 24, 24, 24, cv2.BORDER_CONSTANT, value=fill)
-    straight = deskew_page(padded, fill=fill)
-    scale = min(2.4, max(1.0, OCR_TARGET_SIDE / max(straight.shape)))
-    return cv2.resize(straight, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC) if scale > 1.0 else straight
+def deskew_page(restored: np.ndarray, fill: int = 235) -> np.ndarray:
+    return apply_deskew(restored, estimate_skew_deg(restored), fill=fill)
+
+
+def _median_glyph_height(straight: np.ndarray) -> float | None:
+    h, w = straight.shape
+    roi = straight[h // 6 : h - h // 6, w // 6 : w - w // 6]
+    if roi.size < 400:
+        roi = straight
+    bh = cv2.morphologyEx(roi, cv2.MORPH_BLACKHAT, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25)))
+    otsu_t, _ = cv2.threshold(bh, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+    ink = (bh > max(18.0, float(otsu_t))).astype(np.uint8)
+    stats = cv2.connectedComponentsWithStats(ink)[2][1:]
+    if not len(stats):
+        return None
+    hs = stats[:, cv2.CC_STAT_HEIGHT]
+    ws = stats[:, cv2.CC_STAT_WIDTH]
+    areas = stats[:, cv2.CC_STAT_AREA]
+    valid = hs[(hs >= 5) & (hs <= 80) & (ws >= 2) & (ws <= 4 * hs) & (areas >= 10)]
+    return float(np.median(valid)) if valid.size >= 12 else None
+
+
+def prepare_upload_ocr(straight: np.ndarray, fill: int = 235) -> np.ndarray:
+    padded = cv2.copyMakeBorder(straight, 24, 24, 24, 24, cv2.BORDER_CONSTANT, value=fill)
+    max_side = max(padded.shape)
+    scale = max(1.0, OCR_TARGET_SIDE / max_side)
+    glyph_h = _median_glyph_height(straight)
+    if glyph_h is not None and glyph_h < TARGET_GLYPH_PX:
+        scale = max(scale, TARGET_GLYPH_PX / glyph_h)
+    scale = min(scale, 2.5, OCR_MAX_SIDE / max_side)
+    return cv2.resize(padded, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC) if scale > 1.02 else padded
 
 
 def show_calculation(
@@ -239,10 +291,11 @@ def show_calculation(
         st.caption("S là mức xám ban đầu, B̂ là nền giấy ước lượng và I là mức xám sau khử bóng.")
         if lines.empty:
             if max(shape) > BG_WORK_SIDE:
-                st.write(f"Nền được ước lượng ở cạnh dài {BG_WORK_SIDE} px rồi nội suy về kích thước ảnh đang xử lý.")
+                st.write(f"Nền được ước lượng ở cạnh dài {BG_WORK_SIDE} px rồi nội suy tuyến tính về kích thước ảnh đang xử lý.")
             st.write(
-                "Trước khi nhận dạng toàn trang, ảnh được tự động xoay thẳng dòng chữ, phóng lên độ phân giải đọc "
-                "và làm nét nhẹ rồi lọc bỏ các vùng nhiễu không phải chữ. Ảnh tải lên chưa có văn bản tham chiếu để tính CER."
+                "Trước khi nhận dạng toàn trang, ảnh được tự động dựng thẳng hướng, khử nghiêng dòng chữ, "
+                "đệm lề trắng và phóng theo cỡ chữ thực tế rồi lọc bỏ các vùng nhiễu ngoài văn bản. "
+                "Ảnh tải lên chưa có văn bản tham chiếu để tính CER."
             )
             return
         st.markdown("**Tỉ lệ lỗi ký tự (CER)**")
@@ -316,8 +369,9 @@ def main() -> None:
                 restored = restore_upload(gray, params)
                 gray, restored = auto_upright(gray, restored, system_langs)
                 fill_val = int(round(float(params["l_ref"])))
+                skew_deg = estimate_skew_deg(restored)
+                restored = apply_deskew(restored, skew_deg, fill=fill_val)
                 ocr_img = prepare_upload_ocr(restored, fill=fill_val)
-                restored = deskew_page(restored, fill=fill_val)
                 result = read_upload_page(ocr_img, extra_cfg, english_only=english_only)
                 content, uncertain = result.text, result.uncertain
             else:

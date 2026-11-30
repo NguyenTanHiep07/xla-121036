@@ -72,10 +72,11 @@ def decode_image_bytes(raw: bytes) -> np.ndarray | None:
                 raise ValueError("Ảnh vượt quá 64 megapixel. Hãy thu nhỏ rồi tải lại.")
             image = ImageOps.exif_transpose(source)
             if image.mode.startswith("I;16") or image.mode == "I":
-                pixels = np.asarray(image, dtype=np.uint16)
+                raw_px = np.asarray(image, dtype=np.int64)
+                pixels = np.clip(raw_px, 0, 65535).astype(np.uint16)
                 gray = (pixels >> 8).astype(np.uint8)
                 if "transparency" in image.info:
-                    gray[pixels == image.info["transparency"]] = 255
+                    gray[raw_px == int(image.info["transparency"])] = 255
                 return gray
             if "A" in image.getbands() or "transparency" in image.info:
                 rgba = image.convert("RGBA")

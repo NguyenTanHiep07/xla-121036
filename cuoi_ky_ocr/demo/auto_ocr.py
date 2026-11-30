@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import csv
 import os
-import re
 import shlex
 import subprocess
 import tempfile
@@ -25,6 +24,8 @@ _VIE_CHARS = set(
     "ÀẢÃÁẠẰẲẴẮẶẦẨẪẤẬÈẺẼÉẸỀỂỄẾỆÌỈĨÍỊ"
     "ÒỎÕÓỌỒỔỖỐỘỜỞỠỚỢÙỦŨÚỤỪỬỮỨỰỲỶỸÝỴ"
 )
+_VALID_SINGLE_WORDS = {"a", "A", "I", "ở", "Ở", "ý", "Ý", "à", "À", "ạ", "Ạ", "ô", "Ô", "ư", "Ư", "y", "Y"}
+_ALLOWED_PUNCT = set(".,;:!?\"'()-–—“”%₫$€£¥&+=/°•*#[]")
 
 
 @lru_cache(maxsize=1)
@@ -55,6 +56,16 @@ def _is_pure_english(text: str) -> bool:
 class PageResult:
     text: str
     uncertain: bool
+    median_conf: float = 0.0
+    short_paras: int = 0
+
+
+def _is_Droppable_edge_char(conf: float, token: str) -> bool:
+    if len(token) != 1:
+        return False
+    if token.isdigit() or token in _VALID_SINGLE_WORDS:
+        return conf < 18.0
+    return conf < 38.0
 
 
 def _clean_line_words(items: list[tuple[float, str]]) -> tuple[str, list[float]]:
@@ -64,7 +75,7 @@ def _clean_line_words(items: list[tuple[float, str]]) -> tuple[str, list[float]]
         if not norm:
             continue
         alnum = sum(ch.isalnum() for ch in norm)
-        if conf < 22.0 and (alnum == 0 or len(norm) <= 2):
+        if conf < 20.0 and (alnum == 0 or len(norm) <= 2):
             continue
         if alnum == 0 and conf < 60.0:
             continue
@@ -73,9 +84,9 @@ def _clean_line_words(items: list[tuple[float, str]]) -> tuple[str, list[float]]
         filtered.pop(0)
     while filtered and sum(ch.isalnum() for ch in filtered[-1][1]) == 0 and filtered[-1][0] < 75.0:
         filtered.pop()
-    while len(filtered) >= 2 and len(filtered[-1][1]) == 1 and filtered[-1][0] < 45.0:
+    while len(filtered) >= 2 and _is_Droppable_edge_char(filtered[-1][0], filtered[-1][1]):
         filtered.pop()
-    while len(filtered) >= 2 and len(filtered[0][1]) == 1 and filtered[0][0] < 45.0:
+    while len(filtered) >= 2 and _is_Droppable_edge_char(filtered[0][0], filtered[0][1]):
         filtered.pop(0)
     if not filtered:
         return "", []
@@ -87,21 +98,21 @@ def _clean_line_words(items: list[tuple[float, str]]) -> tuple[str, list[float]]
         return "", []
     alpha_ratio = total_alnum / max(len(non_space), 1)
     mean_conf = float(np.mean(confs))
-    has_odd_sym = any(not ch.isalnum() and ch not in ".,;:!?\"'()-–—“”%" for ch in non_space)
+    has_odd_sym = any(not ch.isalnum() and ch not in _ALLOWED_PUNCT for ch in non_space)
     if len(filtered) >= 4 and alpha_ratio >= 0.75 and not has_odd_sym:
         if mean_conf < 25.0:
             return "", []
         return text, confs
-    if mean_conf < 50.0:
+    if mean_conf < 35.0:
         return "", []
-    if has_odd_sym and len(non_space) <= 8 and mean_conf < 75.0:
+    if has_odd_sym and len(non_space) <= 8 and mean_conf < 72.0:
         return "", []
-    if (alpha_ratio < 0.65 or len(non_space) <= 3) and max(confs) < 78.0:
+    if (alpha_ratio < 0.5 or len(non_space) <= 3) and max(confs) < 55.0:
         return "", []
     return text, confs
 
 
-def _parse_tsv_text(tsv_path: Path) -> tuple[str, list[float]]:
+def _parse_tsv_text(tsv_path: Path) -> tuple[str, list[float], int]:
     lines_map: dict[tuple[int, int, int], list[tuple[float, str]]] = defaultdict(list)
     order: list[tuple[int, int, int]] = []
     with tsv_path.open(encoding="utf-8", newline="") as table:
@@ -140,7 +151,8 @@ def _parse_tsv_text(tsv_path: Path) -> tuple[str, list[float]]:
         kept_scores.extend(confs)
     if cur_lines:
         paragraphs.append("\n".join(cur_lines))
-    return "\n\n".join(paragraphs).strip(), kept_scores
+    short_paras = sum(1 for p in paragraphs if "\n" not in p and len(p) <= 12)
+    return "\n\n".join(paragraphs).strip(), kept_scores, short_paras
 
 
 def _recognize(image: Path, language: str, config: list[str], psm: int = 3) -> PageResult:
@@ -156,15 +168,18 @@ def _recognize(image: Path, language: str, config: list[str], psm: int = 3) -> P
         "1",
         "--psm",
         str(psm),
+        "--dpi",
+        "300",
         "-c",
         "tessedit_create_tsv=1",
     ]
     proc = subprocess.run(command, capture_output=True, text=True)
     if proc.returncode:
         raise pytesseract.TesseractError(proc.returncode, proc.stderr.strip())
-    text, scores = _parse_tsv_text(output.with_suffix(".tsv"))
-    uncertain = bool(text) and (not scores or float(np.median(scores)) < 65.0)
-    return PageResult(text, uncertain)
+    text, scores, short_paras = _parse_tsv_text(output.with_suffix(".tsv"))
+    med = float(np.median(scores)) if scores else 0.0
+    uncertain = bool(text) and (not scores or med < 65.0)
+    return PageResult(text, uncertain, med, short_paras)
 
 
 def _eng_config() -> list[str]:
@@ -174,28 +189,40 @@ def _eng_config() -> list[str]:
     return []
 
 
+def _recognize_adaptive_psm(path: Path, language: str, config: list[str], non_flat: bool) -> tuple[PageResult, int]:
+    res3 = _recognize(path, language, config, 3)
+    if not res3.text:
+        if non_flat:
+            res6 = _recognize(path, language, config, 6)
+            if res6.text:
+                return res6, 6
+            return _recognize(path, language, config, 11), 11
+        return res3, 3
+    if res3.short_paras >= 2 or res3.uncertain:
+        res6 = _recognize(path, language, config, 6)
+        if res6.text and res6.short_paras < res3.short_paras and res6.median_conf >= res3.median_conf - 3.0:
+            return res6, 6
+        if res6.text and res3.uncertain and res6.median_conf > res3.median_conf + 4.0:
+            return res6, 6
+    return res3, 3
+
+
 def read_upload_page(image: np.ndarray, vie_config: str, *, english_only: bool = False) -> PageResult:
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "page.png"
         if not cv2.imwrite(str(path), image):
             raise OSError("Không ghi được ảnh tạm để nhận dạng chữ.")
+        non_flat = int(image.min()) < int(image.max())
         if english_only:
-            cfg = _eng_config()
-            result = _recognize(path, "eng", cfg, 6)
-            if not result.text and int(image.min()) < int(image.max()):
-                result = _recognize(path, "eng", cfg, 11)
+            result, _ = _recognize_adaptive_psm(path, "eng", _eng_config(), non_flat)
             return result
 
         vie_args = shlex.split(vie_config) if vie_config else []
-        psm = 6
-        result = _recognize(path, "vie", vie_args, psm)
-        if not result.text and int(image.min()) < int(image.max()):
-            psm = 11
-            result = _recognize(path, "vie", vie_args, psm)
+        result, chosen_psm = _recognize_adaptive_psm(path, "vie", vie_args, non_flat)
         if not result.text:
             return result
         if _is_pure_english(result.text):
-            eng_res = _recognize(path, "eng", _eng_config(), psm)
+            eng_res = _recognize(path, "eng", _eng_config(), chosen_psm)
             if eng_res.text:
                 return eng_res
         return result

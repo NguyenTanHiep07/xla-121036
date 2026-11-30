@@ -22,11 +22,10 @@ def test_upload_preserves_white_paper_and_orientation(format):
     assert gray[2, 4] == 0 and gray[-3, 4] == 255
 
 
-def test_16bit_png_preserves_gray_range():
-    buf = BytesIO()
-    Image.fromarray(np.array([[0, 32768, 65535]], dtype=np.uint16)).save(buf, format="PNG")
-    gray = decode_image_bytes(buf.getvalue())
-    np.testing.assert_array_equal(gray, [[0, 128, 255]])
+def test_16bit_png_preserves_clamped_gray_range_and_transparency():
+    buf16 = BytesIO()
+    Image.fromarray(np.array([[0, 32768, 65535]], dtype=np.uint16)).save(buf16, format="PNG", transparency=0)
+    np.testing.assert_array_equal(decode_image_bytes(buf16.getvalue()), [[255, 128, 255]])
 
 
 def test_offline_or_incomplete_model_never_used(tmp_path, monkeypatch):
@@ -36,7 +35,7 @@ def test_offline_or_incomplete_model_never_used(tmp_path, monkeypatch):
     from demo import app
 
     monkeypatch.setattr(app, "LOCAL_TESSDATA", tmp_path)
-    monkeypatch.setenv("TESSDATA_PREFIX", str(tmp_path))
+    monkeypatch.setattr(app, "_system_tessdata_dir", lambda: tmp_path)
     model = b"x" * 2_000_001
     monkeypatch.setattr(app, "VIE_SHA256", hashlib.sha256(model).hexdigest())
     cached = tmp_path / "vie.traineddata"
@@ -44,6 +43,7 @@ def test_offline_or_incomplete_model_never_used(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="không đầy đủ"):
         app.vietnamese_config(set())
     assert not list(tmp_path.iterdir())
+    assert app.vietnamese_config({"vie"}) == ""
     cached.write_bytes(b"damaged")
     monkeypatch.setattr(app.urllib.request, "urlopen", lambda *a, **kw: BytesIO(model))
     assert "--tessdata-dir" in app.vietnamese_config(set())
@@ -120,13 +120,15 @@ def test_pure_english_detection_keeps_mixed_vietnamese_in_vie(text, expected):
     assert _is_pure_english(text) is expected
 
 
-def test_clean_line_words_strips_margin_garbage():
+def test_clean_line_words_keeps_valid_single_words_and_prices_while_stripping_noise():
     pytest.importorskip("langid")
     from demo.auto_ocr import _clean_line_words
 
-    line, confs = _clean_line_words([(12.0, ">"), (93.0, "Từ"), (95.0, "trắng"), (94.0, "sáng"), (15.0, "|")])
-    assert line == "Từ trắng sáng"
-    assert len(confs) == 3
+    line, confs = _clean_line_words([(12.0, ">"), (35.0, "A"), (93.0, "Range"), (95.0, "of"), (32.0, "ở"), (15.0, "|")])
+    assert line == "A Range of ở"
+    assert len(confs) == 4
+    price, _ = _clean_line_words([(68.0, "50.000₫")])
+    assert price == "50.000₫"
     noise, _ = _clean_line_words([(10.0, "nN"), (8.0, "⁄"), (14.0, "?"), (18.0, "é")])
     assert noise == ""
     slash, _ = _clean_line_words([(92.0, "/")])
@@ -151,18 +153,29 @@ def test_deskew_estimates_tilted_text_lines():
     assert est == pytest.approx(9.0, abs=1.0)
 
 
-def test_empty_page_retries_sparse_text_and_keeps_vietnamese(monkeypatch):
+def test_adaptive_psm_switches_to_psm6_on_fragmented_columns_and_falls_back_to_11(monkeypatch):
     pytest.importorskip("langid")
     from demo import auto_ocr
 
-    combined = "A Range of Different Whites\nMuôn sắc thái của màu trắng"
     calls = []
 
-    def recognize(path, lang, config, psm=6):
+    def recognize_empty_then_sparse(path, lang, config, psm=3):
         calls.append((lang, psm))
-        return auto_ocr.PageResult(combined if psm == 11 else "", False)
+        return auto_ocr.PageResult("Nhãn ngắn" if psm == 11 else "", False, 85.0, 0)
 
-    monkeypatch.setattr(auto_ocr, "_recognize", recognize)
+    monkeypatch.setattr(auto_ocr, "_recognize", recognize_empty_then_sparse)
     image = np.array([[0, 255]], dtype=np.uint8)
-    assert auto_ocr.read_upload_page(image, "").text == combined
-    assert calls == [("vie", 6), ("vie", 11)]
+    assert auto_ocr.read_upload_page(image, "").text == "Nhãn ngắn"
+    assert calls == [("vie", 3), ("vie", 6), ("vie", 11)]
+
+    calls2 = []
+
+    def recognize_fragmented(path, lang, config, psm=3):
+        calls2.append((lang, psm))
+        if psm == 3:
+            return auto_ocr.PageResult("Nhiều nặ\n\nm qua,\n\ng thời", False, 80.0, 2)
+        return auto_ocr.PageResult("Nhiều năm qua, đồng thời", False, 84.0, 0)
+
+    monkeypatch.setattr(auto_ocr, "_recognize", recognize_fragmented)
+    assert auto_ocr.read_upload_page(image, "").text == "Nhiều năm qua, đồng thời"
+    assert calls2 == [("vie", 3), ("vie", 6)]
