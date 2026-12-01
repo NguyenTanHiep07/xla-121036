@@ -98,6 +98,7 @@ def test_upload_retry_and_clear_do_not_show_previous_result(monkeypatch):
     current.button[0].click().run()
     assert not current.error and not current.exception and current.code[0].value == response
     assert "chưa chắc chắn" in current.warning[0].value and modes == [True, False]
+    assert len(current.latex) == 3 and "phi_K" in current.latex[1].value
     assert len(current.dataframe) == 0
     monkeypatch.setattr(st, "file_uploader", lambda *a, **kw: None)
     current.run()
@@ -374,3 +375,84 @@ def test_upload_ocr_input_falls_back_without_text():
     blank = np.full((200, 200), 235, np.uint8)
     out = app.upload_ocr_input(blank)
     assert out.ndim == 2 and out.dtype == np.uint8 and out.size > 0
+
+
+def test_clean_line_rejects_photo_hallucination_fragments():
+    pytest.importorskip("langid")
+    for junk in [
+        [(65.0, "x")],
+        [(70.0, "Ề")],
+        [(72.0, "Ẹ")],
+        [(68.0, "122)")],
+        [(62.0, "cố")],
+        [(66.0, "(22)")],
+    ]:
+        assert _clean_words(junk)[0] == ""
+    assert _clean_words([(92.0, "(22)")])[0] == "(22)"
+    assert _clean_words([(85.0, "1")])[0] == "1"
+
+
+def test_cover_with_giant_masthead_and_photo_preserves_ink_and_ignores_photo():
+    pytest.importorskip("langid")
+    import pytesseract
+    from demo.auto_ocr import read_upload_page
+    from demo.pipeline import process_upload
+    from shadow_ocr import ocr
+
+    ocr._setup_tesseract()
+
+    params = {
+        "w_large": 39,
+        "w_small": 25,
+        "q": 90.0,
+        "q_probe": 72.0,
+        "probe_window": 21,
+        "probe_sigma": 2.5,
+        "tau_low": 0.9,
+        "tau_high": 4.8,
+        "peak_guard": 0.75,
+        "l_ref": 235.0,
+    }
+    cover = np.full((1600, 1200), 220, dtype=np.uint8)
+    cv2.putText(cover, "2026 Spring & Summer", (680, 140), cv2.FONT_HERSHEY_SIMPLEX, 0.75, 45, 2, cv2.LINE_AA)
+    cv2.putText(cover, "LifeWear", (55, 320), cv2.FONT_HERSHEY_COMPLEX, 7.0, 22, 18, cv2.LINE_AA)
+    rng = np.random.default_rng(42)
+    photo = np.full((1140, 1080), 90, dtype=np.uint8)
+    for _ in range(110):
+        x = int(rng.integers(15, 1040))
+        y = int(rng.integers(15, 1100))
+        cv2.line(
+            photo,
+            (x, y),
+            (x + int(rng.integers(-60, 60)), y + int(rng.integers(30, 180))),
+            int(rng.integers(15, 225)),
+            int(rng.integers(2, 9)),
+        )
+        cv2.ellipse(
+            photo,
+            (x, y),
+            (int(rng.integers(8, 45)), int(rng.integers(8, 45))),
+            0,
+            0,
+            180,
+            int(rng.integers(15, 220)),
+            -1,
+        )
+    cover[390:1530, 60:1140] = cv2.GaussianBlur(photo, (5, 5), 1.0)
+    yy, xx = np.ogrid[:1600, :1200]
+    atten = 0.55 + 0.45 / (1.0 + np.exp((xx - 600 + 0.2 * yy) / 25.0))
+    shadowed_cover = np.clip(np.round(cover * atten), 0, 255).astype(np.uint8)
+
+    langs = set(pytesseract.get_languages())
+    _, restored, ocr_img = process_upload(shadowed_cover, params, langs)
+    ink_mask = cover[:350] < 40
+    assert float(restored[:350][ink_mask].mean()) < 45.0
+    assert float(np.median(restored[420:1500, 80:1120])) < 175.0
+    res = read_upload_page(ocr_img, "")
+    assert "LifeWear" in res.text
+    assert "Spring" in res.text
+    assert len(res.text.splitlines()) <= 4
+
+    _, _, photo_ocr_img = process_upload(shadowed_cover[400:1520, 70:1130], params, langs)
+    photo_res = read_upload_page(photo_ocr_img, "")
+    assert photo_res.text == "" and photo_res.uncertain is False

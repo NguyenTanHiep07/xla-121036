@@ -150,42 +150,89 @@ def vietnamese_config(system_langs: set[str]) -> str:
         raise
 
 
+def _vn(val: float) -> str:
+    return f"{val:g}".replace(".", ",")
+
+
+def _lx(val: float) -> str:
+    return f"{val:g}".replace(".", "{,}")
+
+
 def show_calculation(
     params: dict, lines: pd.DataFrame, predicted: list[str], errors: list[int], total: int, percent: str, shape: tuple[int, ...]
 ) -> None:
+    q = _vn(float(params["q"]))
+    q_probe = _vn(float(params["q_probe"]))
+    probe_sigma = _vn(float(params["probe_sigma"]))
+    peak_guard = _vn(float(params["peak_guard"]))
+    tau_low = _vn(float(params["tau_low"]))
+    tau_high = _vn(float(params["tau_high"]))
+    l_ref_lx = _lx(float(params["l_ref"]))
+    w_large = int(params["w_large"])
+    w_small = int(params["w_small"])
+    probe_win = int(params["probe_window"])
+
     with st.expander("Cách tính", expanded=False):
         st.markdown("**Khử bóng**")
         if not LOCKED.is_file():
             st.caption("Đang dùng cấu hình mặc định vì chưa có cấu hình khóa từ E2.")
-        st.latex(r"\hat B=(1-w)L_1+wL_2")
+        if lines.empty:
+            st.latex(r"\hat{B}_0=(1-w)L_1+wL_2")
+        else:
+            st.latex(r"\hat{B}=(1-w)L_1+wL_2")
         st.write(
-            f"Nền lớn L₁ lấy phân vị {params['q']:g}% trong cửa sổ {params['w_large']} × {params['w_large']}. "
-            f"Nền nhỏ L₂ lấy giá trị thấp nhất từ bốn nửa cửa sổ hướng ở kích thước {params['w_small']}, "
-            f"rồi làm mượt và giữ sàn bằng {params['peak_guard']:g} lần ước lượng tương ứng ở phân vị 98%. "
-            f"Trọng số w tăng về phía nền nhỏ khi độ lớn gradient của nền thăm dò tăng "
-            f"qua khoảng {params['tau_low']:g} đến {params['tau_high']:g}, sau đó được lan rộng và làm mượt."
+            f"Nền lớn $L_1$ lấy phân vị {q}% trong cửa sổ {w_large} × {w_large}. "
+            f"Nền nhỏ $L_2$ lấy giá trị thấp nhất của phân vị {q}% từ bốn nửa cửa sổ hướng kích thước {w_small}, "
+            f"làm mượt Gauss ($\\sigma = 1{{,}}1$) và giữ sàn bằng {peak_guard} lần ước lượng tương ứng ở phân vị 98%. "
+            f"Trọng số $w$ tăng tuyến tính theo độ lớn gradient Sobel của nền thăm dò "
+            f"(phân vị {q_probe}% trong cửa sổ {probe_win} × {probe_win}, làm mượt $\\sigma = {probe_sigma}$) "
+            f"qua khoảng {tau_low} đến {tau_high}, sau đó giãn cực đại cửa sổ {w_large} × {w_large} và làm mượt ($\\sigma = 2{{,}}5$)."
         )
+        if lines.empty:
+            st.latex(
+                r"\begin{aligned}"
+                r"\hat{B}_c &= \max\!\big(\hat{B}_0,\;0{,}96\,G_{1{,}5}(\phi_K(S))\big)"
+                r"\\ \tilde{B} &= (1-w_p)\hat{B}_c+w_p\max(\hat{B}_c,B_p)"
+                r"\\ \hat{B} &= \max(\tilde{B},\,B_{\min})"
+                r"\end{aligned}"
+            )
+            st.write(
+                "Trên ảnh tải lên, phép đóng hình thái $\\phi_K(S)$ (đường kính $K \\approx 5{,}5\\%$ cạnh dài, tối thiểu 55 px) "
+                "tạo $\\hat{B}_c$ giữ nguyên ruột mực đen của chữ tiêu đề lớn thay vì nhầm là bóng đổ. "
+                "Tại vùng ảnh chụp liên tục có độ lệch chuẩn bề mặt $s_1 > 12$ và tỷ lệ điểm phẳng theo $\\phi_K(S)$ dưới 42%, "
+                "trọng số $w_p$ neo nền về $B_p = \\max(B_{\\min},\\,0{,}95\\,P_{92}(S),\\,205)$ kèm sàn "
+                "$B_{\\min} = \\max(75,\\,0{,}38\\,P_{92}(S))$ để không tẩy trắng ảnh minh họa thành nét vẽ giả."
+            )
         st.latex(
             r"\begin{aligned}u &="
-            rf"\frac{{{params['l_ref']:g}\,S}}{{\max(\hat B,1)}}"
+            rf"\frac{{{l_ref_lx}\,S}}{{\max(\hat{{B}},1)}}"
             r"\\ I &= \operatorname{clip}(\operatorname{round}(u),0,255)\end{aligned}"
         )
-        st.caption("S là mức xám ban đầu, B̂ là nền giấy ước lượng và I là mức xám sau khử bóng.")
+        st.caption("$S$ là mức xám ban đầu, $\\hat{B}$ là nền giấy ước lượng và $I$ là mức xám sau khử bóng.")
         if lines.empty:
-            if max(shape) > BG_WORK_SIDE:
-                st.write(f"Nền được ước lượng ở cạnh dài {BG_WORK_SIDE} px rồi nội suy tuyến tính về kích thước ảnh đang xử lý.")
+            st.markdown("**Tiền xử lý & nhận dạng trang tải lên**")
+            scale_note = (
+                f"Ảnh lớn hơn {MAX_UPLOAD_SIDE} px được thu về cạnh dài {MAX_UPLOAD_SIDE} px; "
+                f"vì ảnh đang xử lý vượt {BG_WORK_SIDE} px nên nền $\\hat{{B}}$ được ước lượng ở cạnh dài {BG_WORK_SIDE} px rồi nội suy tuyến tính về kích thước ảnh. "
+                if max(shape) > BG_WORK_SIDE
+                else f"Ảnh vượt {MAX_UPLOAD_SIDE} px (nếu có) được thu về {MAX_UPLOAD_SIDE} px và ước lượng nền trực tiếp ở độ phân giải hiện tại ({shape[1]} × {shape[0]} px). "
+            )
             st.write(
-                "Trước khi nhận dạng, ảnh được tự động dựng thẳng hướng và khử nghiêng. Nếu dòng chữ bị cong "
-                "do trang giấy uốn, đường tâm từng dòng được khớp bằng đa thức rồi nội suy thành trường dịch "
-                "chuyển dọc cho cả trang để nắn thẳng mà vẫn giữ bố cục cột. "
-                "Sau đó ảnh được đệm lề, phóng theo cỡ chữ thực tế và các vùng nhiễu ngoài văn bản được lọc bỏ. "
-                "Ảnh tải lên chưa có văn bản tham chiếu để tính CER."
+                scale_note
+                + "Ảnh hiển thị ở mục *Sau khử bóng* đã được tự động xoay đúng chiều (0°/90°/180°/270° qua OSD) và khử nghiêng trang ($\\pm 18^\\circ$). "
+                "Riêng bản ảnh đưa vào OCR được nắn thẳng dòng cong bằng trường dịch chuyển đa thức (khi độ uốn $\\ge 0{,}8$ chiều cao chữ), "
+                "làm phẳng các khối ảnh chụp phi văn bản, đệm lề trắng 24 px và phóng thích nghi về cỡ chữ mục tiêu 30 px "
+                "(kèm lượt đọc đa tỷ lệ 880–1200 px cho tiêu đề bìa cỡ lớn). "
+                "Tesseract chạy mô hình `vie` (`tessdata_best`) trước, tự chuyển sang `eng` khi trang thuần tiếng Anh, "
+                "chọn chế độ phân trang thích nghi (`--psm 3 / 6 / 11`) giữ thứ tự cột và kiểm định từng hộp từ theo độ tương phản Otsu cùng tỷ lệ giấy sáng xung quanh. "
+                "Ảnh tải lên chưa có nhãn tham chiếu để tính CER."
             )
             return
         st.markdown("**Tỉ lệ lỗi ký tự (CER)**")
         st.write(
-            "Từng dòng được so với nhãn OCR từ ảnh sạch. Mỗi lần chèn, xóa hoặc thay một ký tự "
-            "tính một lỗi. Mẫu số là tổng số ký tự nhãn, kể cả khoảng trắng."
+            "Từng hộp dòng biên bóng được đệm lặp biên 6 px, phóng 3× nội suy bậc ba rồi đọc bằng Tesseract (`--psm 7`, `eng`). "
+            "Chuỗi dự đoán được so khoảng cách Levenshtein với nhãn từ ảnh sạch; mỗi phép chèn, xóa hoặc thay một ký tự tính một lỗi, "
+            "mẫu số là tổng số ký tự nhãn kể cả khoảng trắng."
         )
         latex_percent = percent.replace(",", "{,}")
         st.latex(rf"\mathrm{{CER}}=\frac{{{sum(errors)}}}{{{total}}}\times100\%={latex_percent}\%")
