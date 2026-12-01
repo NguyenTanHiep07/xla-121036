@@ -24,6 +24,7 @@ _VIE_CHARS = set(
     "ÒỎÕÓỌỒỔỖỐỘỜỞỠỚỢÙỦŨÚỤỪỬỮỨỰỲỶỸÝỴ"
 )
 _VALID_SINGLE_WORDS = {"a", "A", "I", "ở", "Ở", "ý", "Ý", "à", "À", "ạ", "Ạ", "ô", "Ô", "ư", "Ư", "y", "Y"}
+_STANDALONE_SINGLE_LINES = {"A", "I", "V", "X", "ở", "Ở", "ý", "Ý"}
 _ALLOWED_PUNCT = set(".,;:!?\"'()-–—“”%₫$€£¥&+=/°•*#[]@_≤≥×÷±")
 _UPLOAD_ASCII_MAP = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', "—": "-", "–": "-", "ﬁ": "fi", "ﬂ": "fl"})
 
@@ -64,6 +65,36 @@ class PageResult:
     short_paras: int = 0
     multi_column: bool = False
     fragmented: bool = False
+    spans: tuple[tuple[float, float, str, float], ...] = ()
+
+
+def _is_text_box(image: np.ndarray | None, box: tuple[int, int, int, int], conf: float) -> bool:
+    if image is None or image.ndim != 2 or min(image.shape) < 60:
+        return True
+    ih, iw = image.shape
+    x1, y1, x2, y2 = max(0, box[0]), max(0, box[1]), min(iw, box[2]), min(ih, box[3])
+    if x2 - x1 < 2 or y2 - y1 < 3:
+        return False
+    box_p = image[y1:y2, x1:x2]
+    otsu_t, _ = cv2.threshold(box_p, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+    bg_pix = box_p[box_p > otsu_t]
+    fg_pix = box_p[box_p <= otsu_t]
+    if bg_pix.size == 0 or fg_pix.size == 0:
+        return False
+    bg_med = float(np.median(bg_pix))
+    fg_med = float(np.median(fg_pix))
+    contrast = bg_med - fg_med
+    if contrast < 24.0:
+        return False
+    m = max(6, (y2 - y1) // 2)
+    ctx = image[max(0, y1 - m) : min(ih, y2 + m), max(0, x1 - m) : min(iw, x2 + m)]
+    ctx_paper = float((ctx >= 200).mean())
+    ctx_mid = float(((ctx >= 70) & (ctx < 200)).mean())
+    if bg_med >= 195.0 and ctx_paper >= 0.32 and ctx_mid <= 0.36:
+        return True
+    if fg_med <= 55.0 and bg_med >= 195.0 and contrast >= 120.0 and ctx_mid <= 0.28 and conf >= 78.0:
+        return True
+    return False
 
 
 def _is_droppable_edge_char(conf: float, token: str) -> bool:
@@ -123,9 +154,23 @@ def _clean_line_entries(
         return text, confs, merged_box
     if mean_conf < 35.0:
         return "", [], None
+    if len(non_space) == 1:
+        ch = non_space[0]
+        if ch in _VIE_CHARS and ch not in _VALID_SINGLE_WORDS:
+            return "", [], None
+        min_single_conf = 75.0 if (ch.isdigit() or ch in _STANDALONE_SINGLE_LINES) else 92.0
+        if mean_conf < min_single_conf:
+            return "", [], None
+    if len(words) == 1 and len(non_space) <= 5:
+        if (non_space.count("(") != non_space.count(")") or non_space.count("[") != non_space.count("]")) and mean_conf < 88.0:
+            return "", [], None
+        if non_space.startswith("(") and non_space.endswith(")") and mean_conf < 86.0:
+            return "", [], None
     if has_odd_sym and len(non_space) <= 8 and mean_conf < 72.0:
         return "", [], None
-    if (alpha_ratio < 0.5 or len(non_space) <= 3) and max(confs) < 55.0:
+    if len(non_space) <= 3 and max(confs) < 74.0:
+        return "", [], None
+    if alpha_ratio < 0.5 and max(confs) < 55.0:
         return "", [], None
     return text, confs, merged_box
 
@@ -153,7 +198,9 @@ def _analyze_layout(block_boxes: dict[int, tuple[int, int, int, int]], line_heig
     return multi_column, fragmented and not multi_column
 
 
-def _parse_tsv_details(tsv_path: Path) -> tuple[str, list[float], int, bool, bool]:
+def _parse_tsv_with_spans(
+    tsv_path: Path, image: np.ndarray | None = None
+) -> tuple[str, list[float], int, bool, bool, tuple[tuple[float, float, str, float], ...]]:
     lines_map: dict[tuple[int, int, int], list[tuple[float, str, tuple[int, int, int, int]]]] = defaultdict(list)
     order: list[tuple[int, int, int]] = []
     with tsv_path.open(encoding="utf-8", newline="") as table:
@@ -175,9 +222,12 @@ def _parse_tsv_details(tsv_path: Path) -> tuple[str, list[float], int, bool, boo
                 continue
             if conf < 0:
                 continue
+            wbox = (left, top, left + width, top + height)
+            if not _is_text_box(image, wbox, conf):
+                continue
             if key not in lines_map:
                 order.append(key)
-            lines_map[key].append((conf, txt, (left, top, left + width, top + height)))
+            lines_map[key].append((conf, txt, wbox))
 
     paragraphs: list[str] = []
     cur_par: tuple[int, int] | None = None
@@ -185,12 +235,15 @@ def _parse_tsv_details(tsv_path: Path) -> tuple[str, list[float], int, bool, boo
     kept_scores: list[float] = []
     block_boxes: dict[int, tuple[int, int, int, int]] = {}
     line_heights: list[int] = []
+    spans: list[tuple[float, float, str, float]] = []
+    inv_h = 1.0 / max(1, image.shape[0] if image is not None else 1000)
     for key in order:
         line_text, confs, box = _clean_line_entries(lines_map[key])
         if not line_text:
             continue
         if box is not None and box[2] > box[0] and box[3] > box[1]:
             line_heights.append(box[3] - box[1])
+            spans.append((box[1] * inv_h, box[3] * inv_h, line_text, float(np.mean(confs))))
             blk = key[0]
             if blk in block_boxes:
                 bx1, by1, bx2, by2 = block_boxes[blk]
@@ -208,7 +261,12 @@ def _parse_tsv_details(tsv_path: Path) -> tuple[str, list[float], int, bool, boo
         paragraphs.append("\n".join(cur_lines))
     short_paras = sum(1 for p in paragraphs if "\n" not in p and len(p) <= 12)
     multi_column, fragmented = _analyze_layout(block_boxes, line_heights)
-    return "\n\n".join(paragraphs).strip(), kept_scores, short_paras, multi_column, fragmented
+    return "\n\n".join(paragraphs).strip(), kept_scores, short_paras, multi_column, fragmented, tuple(spans)
+
+
+def _parse_tsv_details(tsv_path: Path, image: np.ndarray | None = None) -> tuple[str, list[float], int, bool, bool]:
+    text, scores, short_paras, multi_column, fragmented, _ = _parse_tsv_with_spans(tsv_path, image)
+    return text, scores, short_paras, multi_column, fragmented
 
 
 def _recognize(image: Path, language: str, config: list[str], psm: int = 3) -> PageResult:
@@ -232,10 +290,13 @@ def _recognize(image: Path, language: str, config: list[str], psm: int = 3) -> P
     proc = subprocess.run(command, capture_output=True, text=True)
     if proc.returncode:
         raise pytesseract.TesseractError(proc.returncode, proc.stderr.strip())
-    text, scores, short_paras, multi_column, fragmented = _parse_tsv_details(output.with_suffix(".tsv"))
+    page_img = cv2.imread(str(image), cv2.IMREAD_GRAYSCALE)
+    text, scores, short_paras, multi_column, fragmented, spans = _parse_tsv_with_spans(
+        output.with_suffix(".tsv"), page_img
+    )
     med = float(np.median(scores)) if scores else 0.0
     uncertain = bool(text) and (not scores or med < 65.0)
-    return PageResult(text, uncertain, med, short_paras, multi_column, fragmented)
+    return PageResult(text, uncertain, med, short_paras, multi_column, fragmented, spans)
 
 
 def _eng_config() -> list[str]:
@@ -256,33 +317,90 @@ def _recognize_adaptive_psm(path: Path, language: str, config: list[str], non_fl
         return res3, 3
     if res3.multi_column:
         return res3, 3
-    if res3.short_paras >= 2 or res3.uncertain or res3.fragmented:
+    single_weak = " " not in res3.text and res3.median_conf < 80.0
+    if res3.short_paras >= 2 or res3.uncertain or res3.fragmented or single_weak:
         res6 = _recognize(path, language, config, 6)
         if res6.text and res6.short_paras < res3.short_paras and res6.median_conf >= res3.median_conf - 3.0:
             return res6, 6
         if res6.text and res3.fragmented and not res6.fragmented and res6.median_conf >= res3.median_conf - 2.0:
             return res6, 6
-        if res6.text and res3.uncertain and res6.median_conf > res3.median_conf + 4.0:
+        if res6.text and (res3.uncertain or single_weak) and not res6.fragmented and res6.short_paras <= res3.short_paras and res6.median_conf > res3.median_conf + 4.0:
             return res6, 6
     return res3, 3
 
 
+def _read_single_scale(path: Path, vie_args: list[str], non_flat: bool, english_only: bool) -> PageResult:
+    if english_only:
+        return _recognize_adaptive_psm(path, "eng", _eng_config(), non_flat)[0]
+    result, chosen_psm = _recognize_adaptive_psm(path, "vie", vie_args, non_flat)
+    if result.text and _is_pure_english(result.text):
+        eng_res = (
+            _recognize_adaptive_psm(path, "eng", _eng_config(), non_flat)[0]
+            if result.median_conf < 80.0
+            else _recognize(path, "eng", _eng_config(), chosen_psm)
+        )
+        if eng_res.text and eng_res.median_conf >= result.median_conf - 5.0:
+            return eng_res
+        return result
+    if non_flat and (not result.text or (result.uncertain and not any(ch in _VIE_CHARS for ch in result.text))):
+        eng_res, _ = _recognize_adaptive_psm(path, "eng", _eng_config(), non_flat)
+        if eng_res.text and (not result.text or eng_res.median_conf > result.median_conf + 6.0):
+            return eng_res
+    return result
+
+
+def _merge_banner_results(full_res: PageResult, coarse_res: PageResult) -> PageResult:
+    if not coarse_res.text or not coarse_res.spans:
+        return full_res
+    if not full_res.text or not full_res.spans:
+        return coarse_res if coarse_res.median_conf >= 70.0 else full_res
+    kept = list(full_res.spans)
+    changed = False
+    for cy1, cy2, ctxt, cconf in coarse_res.spans:
+        if cconf < 72.0:
+            continue
+        overlaps: list[int] = []
+        for idx, (fy1, fy2, _, _) in enumerate(kept):
+            ov = min(fy2, cy2) - max(fy1, cy1)
+            min_h = max(1e-4, min(fy2 - fy1, cy2 - cy1))
+            if ov > 0.25 * min_h:
+                overlaps.append(idx)
+        if not overlaps:
+            kept.append((cy1, cy2, ctxt, cconf))
+            changed = True
+        elif len(overlaps) == 1:
+            fy1, fy2, ftxt, fconf = kept[overlaps[0]]
+            longer_banner = (
+                fy2 - fy1 >= 0.07
+                and cconf >= 82.0
+                and sum(c.isalnum() for c in ctxt) > sum(c.isalnum() for c in ftxt) + 1
+            )
+            if cconf > fconf + 6.0 or longer_banner:
+                kept[overlaps[0]] = (cy1, cy2, ctxt, cconf)
+                changed = True
+    if not changed:
+        return full_res
+    kept.sort(key=lambda s: s[0])
+    med = float(np.median([s[3] for s in kept]))
+    return PageResult("\n\n".join(s[2] for s in kept), med < 65.0, med, 0, False, False, tuple(kept))
+
+
 def read_upload_page(image: np.ndarray, vie_config: str, *, english_only: bool = False) -> PageResult:
     with tempfile.TemporaryDirectory() as folder:
-        path = Path(folder) / "page.png"
+        tmp_dir = Path(folder)
+        path = tmp_dir / "page.png"
         if not cv2.imwrite(str(path), image):
             raise OSError("Không ghi được ảnh tạm để nhận dạng chữ.")
         non_flat = int(image.min()) < int(image.max())
-        if english_only:
-            result, _ = _recognize_adaptive_psm(path, "eng", _eng_config(), non_flat)
-            return result
-
         vie_args = shlex.split(vie_config) if vie_config else []
-        result, chosen_psm = _recognize_adaptive_psm(path, "vie", vie_args, non_flat)
-        if not result.text:
-            return result
-        if _is_pure_english(result.text):
-            eng_res = _recognize(path, "eng", _eng_config(), chosen_psm)
-            if eng_res.text:
-                return eng_res
-        return result
+        full_res = _read_single_scale(path, vie_args, non_flat, english_only)
+        if non_flat and max(image.shape) >= 1400 and len(full_res.spans) <= 3 and len(full_res.text) < 80:
+            target_coarse = min(1200.0, max(880.0, 0.45 * max(image.shape)))
+            sc = target_coarse / max(image.shape)
+            h, w = image.shape[:2]
+            coarse = cv2.resize(image, (max(1, round(w * sc)), max(1, round(h * sc))), interpolation=cv2.INTER_AREA)
+            coarse_path = tmp_dir / "coarse.png"
+            if cv2.imwrite(str(coarse_path), coarse):
+                coarse_res = _read_single_scale(coarse_path, vie_args, non_flat, english_only)
+                return _merge_banner_results(full_res, coarse_res)
+        return full_res
