@@ -7,7 +7,7 @@ from scipy.spatial import KDTree
 
 from shadow_ocr.baselines import division_normalize
 from shadow_ocr.dataset import rotate
-from shadow_ocr.proposed import estimate_background_p, p_method
+from shadow_ocr.proposed import estimate_background_p
 
 BG_WORK_SIDE = 1400
 OCR_TARGET_SIDE = 2410
@@ -23,12 +23,33 @@ MAX_LINE_THICKNESS = 2.0
 
 def restore_upload(gray: np.ndarray, params: dict) -> np.ndarray:
     scale = min(1.0, BG_WORK_SIDE / max(gray.shape))
-    if scale >= 1.0:
-        return p_method(gray, params)[0]
     h, w = gray.shape
-    small = cv2.resize(gray, (max(1, round(w * scale)), max(1, round(h * scale))), interpolation=cv2.INTER_AREA)
-    b_low, _ = estimate_background_p(small, params)
-    b_high = cv2.resize(b_low, (w, h), interpolation=cv2.INTER_LINEAR)
+    small = (
+        cv2.resize(gray, (max(1, round(w * scale)), max(1, round(h * scale))), interpolation=cv2.INTER_AREA)
+        if scale < 1.0
+        else gray
+    )
+    b_fine, _ = estimate_background_p(small, params)
+    if min(small.shape) >= 80:
+        p_lit = float(np.percentile(small, 92))
+        k_close = max(55, int(round(0.055 * max(small.shape))) | 1)
+        se_big = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_close, k_close))
+        c_big = cv2.morphologyEx(small, cv2.MORPH_CLOSE, se_big).astype(np.float64)
+        b_stroke = np.maximum(b_fine, 0.96 * cv2.GaussianBlur(c_big, (0, 0), 1.5))
+        k1 = max(9, int(round(0.012 * max(small.shape))) | 1)
+        c1 = cv2.morphologyEx(small, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k1, k1))).astype(np.float32)
+        m1 = cv2.blur(c1, (61, 61))
+        s1 = np.sqrt(np.maximum(cv2.blur(c1 * c1, (61, 61)) - m1 * m1, 0.0))
+        flat_to_cbig = cv2.blur(((c_big - small.astype(np.float64)) <= 14.0).astype(np.float32), (61, 61))
+        tex_raw = ((s1 > 12.0) & (flat_to_cbig < 0.42)).astype(np.float32)
+        tex_eroded = cv2.erode(tex_raw, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (31, 31)))
+        photo_w = cv2.GaussianBlur(tex_eroded, (0, 0), 25.0).astype(np.float64)
+        b_floor = max(75.0, 0.38 * p_lit) if p_lit > 0 else 1.0
+        b_photo = max(b_floor, 0.95 * p_lit, 205.0)
+        b_comb = np.maximum((1.0 - photo_w) * b_stroke + photo_w * np.maximum(b_stroke, b_photo), b_floor)
+    else:
+        b_comb = b_fine
+    b_high = cv2.resize(b_comb, (w, h), interpolation=cv2.INTER_LINEAR) if scale < 1.0 else b_comb
     return division_normalize(gray, b_high, float(params["l_ref"]))
 
 
@@ -63,9 +84,11 @@ def estimate_skew_deg(restored: np.ndarray, max_deg: float = 18.0) -> float:
     roi = sm[h // 10 : h - h // 10, w // 10 : w - w // 10]
     if roi.size == 0:
         return 0.0
-    bh = cv2.morphologyEx(roi, cv2.MORPH_BLACKHAT, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21)))
+    se = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21))
+    bh = cv2.morphologyEx(roi, cv2.MORPH_BLACKHAT, se)
+    local_bg = cv2.dilate(roi, se)
     otsu_t, _ = cv2.threshold(bh, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
-    thr = (bh > max(20.0, float(otsu_t))).astype(np.float32)
+    thr = ((bh > max(20.0, float(otsu_t))) & (local_bg >= 195)).astype(np.float32)
     if float(thr.sum()) < 80.0:
         return 0.0
     rh, rw = thr.shape
@@ -104,20 +127,29 @@ def apply_deskew(restored: np.ndarray, angle: float, fill: int = 235) -> np.ndar
 
 def _median_glyph_height(straight: np.ndarray) -> float | None:
     h, w = straight.shape
-    roi = straight[h // 6 : h - h // 6, w // 6 : w - w // 6]
+    roi = straight[h // 12 : h - h // 12, w // 12 : w - w // 12]
     if roi.size < 400:
         roi = straight
-    bh = cv2.morphologyEx(roi, cv2.MORPH_BLACKHAT, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25)))
+    se = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25))
+    bh = cv2.morphologyEx(roi, cv2.MORPH_BLACKHAT, se)
+    local_bg = cv2.dilate(roi, se)
     otsu_t, _ = cv2.threshold(bh, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
-    ink = (bh > max(18.0, float(otsu_t))).astype(np.uint8)
-    stats = cv2.connectedComponentsWithStats(ink)[2][1:]
+    ink = ((bh > max(18.0, float(otsu_t))) & (local_bg >= 195)).astype(np.uint8)
+    _, _, stats_all, centers_all = cv2.connectedComponentsWithStats(ink)
+    stats = stats_all[1:]
+    centers = centers_all[1:]
     if not len(stats):
         return None
     hs = stats[:, cv2.CC_STAT_HEIGHT]
     ws = stats[:, cv2.CC_STAT_WIDTH]
     areas = stats[:, cv2.CC_STAT_AREA]
-    valid = hs[(hs >= 5) & (hs <= 80) & (ws >= 2) & (ws <= 4 * hs) & (areas >= 10)]
-    return float(np.median(valid)) if valid.size >= 12 else None
+    mask = (hs >= 5) & (hs <= 80) & (ws >= 2) & (ws <= 4 * hs) & (areas >= 10)
+    valid = hs[mask]
+    if valid.size < 12:
+        return None
+    if valid.size >= MIN_GLYPHS and not _horizontal_text(np.asarray(centers)[mask]):
+        return None
+    return float(np.median(valid))
 
 
 def prepare_upload_ocr(straight: np.ndarray, fill: int = 235) -> np.ndarray:
@@ -131,9 +163,63 @@ def prepare_upload_ocr(straight: np.ndarray, fill: int = 235) -> np.ndarray:
     return cv2.resize(padded, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC) if scale > 1.02 else padded
 
 
+def _suppress_photo_blocks(straight: np.ndarray, fill: int = 235) -> np.ndarray:
+    if min(straight.shape) < 120:
+        return straight
+    h, w = straight.shape
+    sc = min(1.0, 900.0 / max(h, w))
+    sm = (
+        cv2.resize(straight, (max(1, round(w * sc)), max(1, round(h * sc))), interpolation=cv2.INTER_AREA)
+        if sc < 1.0
+        else straight
+    )
+    sh, sw = sm.shape
+    k_dil = max(25, int(round(0.04 * max(sh, sw))) | 1)
+    local_paper = cv2.dilate(sm, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_dil, k_dil)))
+    k1 = max(7, int(round(0.012 * max(sh, sw))) | 1)
+    c1 = cv2.morphologyEx(sm, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k1, k1))).astype(np.float32)
+    m1 = cv2.blur(c1, (45, 45))
+    s1 = np.sqrt(np.maximum(cv2.blur(c1 * c1, (45, 45)) - m1 * m1, 0.0))
+    paper_frac = cv2.blur((sm >= 205).astype(np.float32), (45, 45))
+    non_paper = ((local_paper < 200) | ((paper_frac < 0.28) & (s1 > 11.0))).astype(np.uint8) * 255
+    non_paper = cv2.morphologyEx(
+        non_paper,
+        cv2.MORPH_OPEN,
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)),
+        borderType=cv2.BORDER_REPLICATE,
+    )
+    contours, _ = cv2.findContours(non_paper, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    min_area = max(1200, int(0.03 * sh * sw))
+    mask_sm = np.zeros((sh, sw), dtype=np.uint8)
+    for cnt in contours:
+        if cv2.contourArea(cnt) >= min_area:
+            cv2.drawContours(mask_sm, [cnt], -1, 255, thickness=cv2.FILLED)
+    if not mask_sm.any():
+        return straight
+    kd = k_dil // 2 | 1
+    mask_sm = cv2.dilate(mask_sm, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kd, kd)))
+    paper_keep = ((local_paper >= 228) & (paper_frac >= 0.45)).astype(np.uint8)
+    n_pk, lab_pk, st_pk, _ = cv2.connectedComponentsWithStats(paper_keep)
+    min_paper_island = max(900, int(0.02 * sh * sw))
+    for i in range(1, n_pk):
+        if st_pk[i, cv2.CC_STAT_AREA] >= min_paper_island:
+            mask_sm[lab_pk == i] = 0
+    if float((mask_sm > 0).mean()) >= 0.80:
+        b = max(4, min(sh, sw) // 25)
+        mask_sm[:b, :] = 255
+        mask_sm[-b:, :] = 255
+        mask_sm[:, :b] = 255
+        mask_sm[:, -b:] = 255
+    alpha = cv2.GaussianBlur(mask_sm.astype(np.float32) / 255.0, (0, 0), 3.0)
+    if sc < 1.0:
+        alpha = cv2.resize(alpha, (w, h), interpolation=cv2.INTER_LINEAR)
+    return np.round((1.0 - alpha) * straight.astype(np.float32) + alpha * float(fill)).astype(np.uint8)
+
+
 def upload_ocr_input(straight: np.ndarray, fill: int = 235, *, dewarp: bool = True) -> np.ndarray:
     flat = dewarp_page(straight, _median_glyph_height(straight), fill=fill) if dewarp else None
-    return prepare_upload_ocr(straight if flat is None else flat, fill=fill)
+    cleaned = _suppress_photo_blocks(straight if flat is None else flat, fill=fill)
+    return prepare_upload_ocr(cleaned, fill=fill)
 
 
 def process_upload(
