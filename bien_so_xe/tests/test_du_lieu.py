@@ -99,6 +99,26 @@ def test_nhom_khong_nam_o_hai_tap(bo_anh):
         assert len(ten) == len(set(ten))
 
 
+def test_ban_tang_cuong_chi_o_train(bo_anh):
+    for i in range(20):
+        them(bo_anh, "train", f"{i}_jpg.rf.ban2", 400 + i, "0 0.5 0.5 0.2 0.2")
+    ds = dl.doc_bo_anh(bo_anh)
+    dl.gom_nhom(ds)
+    dl.chia_tap(ds)
+    assert {a.tap for a in ds if a.duong_dan.stem.endswith("ban2")} == {"train"}
+    assert all(a.tap for a in ds)
+
+
+def test_anh_nao_cung_tang_cuong_thi_van_co_test(bo_anh):
+    for i in range(60):
+        them(bo_anh, "train", f"{i}_jpg.rf.ban2", 400 + i, "0 0.5 0.5 0.2 0.2")
+    ds = dl.doc_bo_anh(bo_anh)
+    dl.gom_nhom(ds)
+    dl.chia_tap(ds)
+    train, val, test = dl.bang_thong_ke(ds)["so_anh"]
+    assert train == 84 and val + test == 18 and min(val, test) >= 8
+
+
 def test_ti_le_va_lap_lai_duoc(bo_anh):
     lan = []
     for _ in range(2):

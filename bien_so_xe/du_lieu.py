@@ -191,6 +191,10 @@ def so_anh_goc(nhom: list[Anh]) -> int:
     return len({a.ten_goc for a in nhom})
 
 
+def co_ban_tang_cuong(nhom: list[Anh]) -> bool:
+    return len(nhom) > so_anh_goc(nhom)
+
+
 def chia_tap(ds: list[Anh], ti_le: tuple[float, float, float] = (0.7, 0.15, 0.15), seed: int = 0) -> None:
     """Chia theo nhóm, mỗi loại biển chia riêng để ba tập có thành phần gần nhau."""
     nhom: dict[int, list[Anh]] = {}
@@ -201,21 +205,27 @@ def chia_tap(ds: list[Anh], ti_le: tuple[float, float, float] = (0.7, 0.15, 0.15
         loai = Counter(a.loai for a in thanh_vien).most_common(1)[0][0]
         theo_loai.setdefault(loai, []).append(thanh_vien)
 
+    # Ảnh có bản tăng cường (xoay, đổi màu, làm mờ) đưa hết vào train để val và test
+    # chỉ gồm ảnh chụp thật. Nếu ảnh nào cũng có bản tăng cường thì đành chia như thường.
+    con_anh_sach = sum(not co_ban_tang_cuong(n) for n in nhom.values()) >= (ti_le[1] + ti_le[2]) / 2 * len(nhom)
+
     rng = random.Random(seed)
     for loai in sorted(theo_loai):
         cac_nhom = theo_loai[loai]
         rng.shuffle(cac_nhom)
-        # Tỉ lệ tính theo số ảnh gốc. Nhóm nhiều bản tăng cường xếp trước nên phần lớn vào train.
-        cac_nhom.sort(key=len, reverse=True)
+        # Tỉ lệ tính theo số ảnh gốc, không tính số bản tăng cường.
+        cac_nhom.sort(key=co_ban_tang_cuong, reverse=True)
         tong = sum(so_anh_goc(n) for n in cac_nhom)
         dem = dict.fromkeys(TAP, 0)
         for thanh_vien in cac_nhom:
             tap = max(TAP, key=lambda t: ti_le[TAP.index(t)] * tong - dem[t])
+            if con_anh_sach and co_ban_tang_cuong(thanh_vien):
+                tap = "train"
             dem[tap] += so_anh_goc(thanh_vien)
             for a in thanh_vien:
                 a.tap = tap
 
-    # Bản tăng cường chỉ để train. Val và test giữ một bản cho mỗi ảnh gốc.
+    # Val và test chỉ giữ một bản cho mỗi ảnh gốc.
     da_co = set()
     for a in ds:
         if a.tap != "train":

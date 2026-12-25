@@ -6,12 +6,19 @@ Phần này độc lập với các bài tập và đồ án OCR trong repo. Hi�
 
 [Vietnamese license plates](https://www.kaggle.com/datasets/tanhphp/vietnamese-license-plates) trên Kaggle, khoảng 1,1 GB, giấy phép Apache 2.0. Ảnh xe máy, ô tô, xe tải lấy từ Google Images, gán nhãn hộp bao một lớp theo định dạng YOLO.
 
-Bộ này xuất từ Roboflow và đã chia sẵn, nhưng `du_lieu.py` vẫn chia lại 70/15/15 vì:
+Bộ này xuất từ Roboflow: 2255 tệp ảnh nhưng chỉ có 728 ảnh gốc, vì mỗi ảnh train có sẵn 4 bản tăng cường (`106_jpg.rf.<mã>.jpg`, đã xoay, đổi màu, làm mờ). Cách chia có sẵn để 73 ảnh test và có 3 cặp ảnh trùng nằm ở hai tập, nên `du_lieu.py` chia lại:
 
-- Một ảnh gốc có thể có nhiều bản (`106_jpg.rf.<mã>.jpg`). Các bản cùng tên gốc, hoặc gần giống nhau theo dHash, phải nằm chung một tập thì điểm test mới đáng tin.
-- Biển dài một dòng và biển vuông hai dòng cần có đủ ở cả ba tập. Loại biển đoán theo tỉ lệ rộng/cao của hộp (mốc 3,0), nên biển chụp quá xiên có thể bị xếp nhầm.
+- Các bản cùng ảnh gốc, hoặc gần giống nhau theo dHash, nằm chung một tập.
+- Ảnh có bản tăng cường đưa hết vào train. Val và test chỉ gồm ảnh chưa bị biến đổi.
+- Biển dài một dòng và biển vuông hai dòng có đủ ở cả ba tập. Loại biển đoán theo tỉ lệ rộng/cao của hộp (mốc 3,0), nên biển dài chụp xiên có thể bị tính là biển vuông.
 
-Cách này chỉ bắt được ảnh trùng hoặc gần trùng. Hai ảnh chụp cùng một xe ở góc khác nhau vẫn có thể lọt sang hai tập.
+| Tập | Tệp ảnh | Ảnh gốc | Biển số |
+|---|---|---|---|
+| train | 2040 | 513 | 2724 |
+| val | 108 | 108 | 123 |
+| test | 107 | 107 | 151 |
+
+Cách này chỉ bắt được ảnh trùng hoặc gần trùng. Hai ảnh chụp cùng một xe ở góc khác nhau vẫn có thể lọt sang hai tập. Bộ ảnh cũng không có ảnh nào không có biển, nên chưa đo được mô hình hay báo nhầm tới mức nào trên cảnh không có xe.
 
 Ảnh không mở được, thiếu tệp nhãn hoặc nhãn hỏng hết thì bị loại. Tệp nhãn rỗng được hiểu là ảnh không có biển. Danh sách lỗi ghi ở `ket_qua/du_lieu/loi_nhan.csv`.
 
