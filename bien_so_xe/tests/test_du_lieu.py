@@ -150,3 +150,24 @@ def test_khong_xoa_thu_muc_la(bo_anh, tmp_path):
     with pytest.raises(FileExistsError):
         dl.ghi_bo_chia([], tmp_path)
     assert (tmp_path / "giu.txt").exists()
+
+
+def test_anh_them_chia_theo_bang(bo_anh, tmp_path):
+    bang = tmp_path / "chia.csv"
+    bang.write_text("anh,tap\n3_jpg,val\n4_jpg,bai_xe\n")
+    ds = dl.doc_bo_anh(bo_anh, dl.SO_LOP_THEM)
+    dl.chia_them(ds, bang)
+    assert {a.ten_goc: a.tap for a in ds if a.tap != "train"} == {"3_jpg": "val", "4_jpg": "bai_xe"}
+    yaml = dl.ghi_bo_chia(ds, tmp_path / "ra", chep=True)
+    assert len(list((yaml.parent / "images" / "bai_xe").iterdir())) == 1
+    assert "images/bai_xe" in (yaml.parent / "bai_xe.yaml").read_text()
+
+
+def test_khong_tao_duoc_lien_ket_thi_chep(bo_anh, tmp_path, monkeypatch):
+    ds = dl.doc_bo_anh(bo_anh)
+    dl.gom_nhom(ds)
+    dl.chia_tap(ds)
+    monkeypatch.setattr(Path, "symlink_to", lambda *a, **k: (_ for _ in ()).throw(OSError("cần quyền quản trị")))
+    yaml = dl.ghi_bo_chia(ds, tmp_path / "ra")
+    anh = [p for p in (yaml.parent / "images").rglob("*.jpg")]
+    assert len(anh) == 60 and not any(p.is_symlink() for p in anh)

@@ -18,7 +18,7 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
 
-from doc_bien import SO_O, DocBien, chuan_hoa, khoang_cach, ma_hoa, nap, thanh_tensor, them_le, ve_co_chuan
+from doc_bien import SO_O, DocBien, chon_may, chuan_hoa, khoang_cach, ma_hoa, nap, thanh_tensor, them_le, ve_co_chuan
 from du_lieu import doc_anh
 from tim_nguon import tim_nguon
 
@@ -195,6 +195,22 @@ class BoBien(Dataset):
         return ve_co_chuan(anh), torch.tensor(ma_hoa(chu))
 
 
+def tan_suat(chu: pd.Series, that: np.ndarray) -> np.ndarray:
+    """Dạng ít gặp như 29V 1910 hay 49019BD và chữ cái ít gặp được gặp nhiều hơn, còn biển thật chiếm một nửa mỗi epoch.
+
+    Bộ ảnh có số biển sê-ri M gấp hơn ba lần sê-ri N, để nguyên thì mô hình hay đọc N thành M.
+    """
+    dang = chu.str.replace(r"\d", "0", regex=True).str.replace(r"[^0]", "A", regex=True)
+    chu_cai = chu.str.extract(r"^\d\d([^\d])", expand=False).fillna("")
+    trong_so = np.ones(len(chu))
+    for cot in (dang, chu_cai):
+        dem = cot.groupby([that, cot]).transform("size")
+        trong_so *= np.sqrt(dem.groupby(that).transform("max") / dem).clip(upper=4)
+    for nhom in (that, ~that):
+        trong_so[nhom] /= trong_so[nhom].sum()
+    return trong_so
+
+
 def gop(ds):
     return thanh_tensor([a for a, _ in ds]), torch.stack([m for _, m in ds])
 
@@ -215,10 +231,11 @@ def main() -> None:
     ap.add_argument("--tu", type=Path, help="train tiếp từ mô hình đã có")
     ap.add_argument("--epochs", type=int, default=40)
     ap.add_argument("--batch", type=int, default=128)
-    ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    ap.add_argument("--device", default=None)
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--ra", type=Path, default=Path("ket_qua/doc_bien"))
     args = ap.parse_args()
+    args.device = chon_may(args.device)
 
     torch.manual_seed(0)
     b = doc_bang(tim_nguon(args.nguon, BO_KAGGLE))
@@ -231,9 +248,7 @@ def main() -> None:
 
     phan = {t: b[b["tap"] == t] for t in ("train", "val")}
     train, val = BoBien(phan["train"], True), BoBien(phan["val"], False)
-    # Biển thật ít hơn nhiều, tăng tần suất để chiếm một nửa mỗi epoch.
-    that = phan["train"]["that"].to_numpy()
-    trong_so = np.where(that, (~that).sum() / that.sum(), 1.0)
+    trong_so = tan_suat(phan["train"]["chu"], phan["train"]["that"].to_numpy())
     lay = WeightedRandomSampler(torch.from_numpy(trong_so), len(train))
     tai = DataLoader(train, args.batch, sampler=lay, num_workers=args.workers, collate_fn=gop,
                      drop_last=True, persistent_workers=args.workers > 0)
@@ -272,7 +287,7 @@ def main() -> None:
     model = nap(args.ra / "doc_bien.pt", args.device)
     if args.tu:
         # Pha trọng số với mô hình cũ: học thêm biển mới mà không quên biển cũ.
-        moi = model.state_dict()
+        moi = {k: v.clone() for k, v in model.state_dict().items()}
         model.load_state_dict({k: v * 0.7 + cu[k] * 0.3 if v.is_floating_point() else v for k, v in moi.items()})
         diem = dung_ca_bien(model, val, args.device)
         print(f"pha 0.7 mới + 0.3 cũ: val đúng cả biển {100 * diem:.1f}%")

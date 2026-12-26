@@ -1,12 +1,13 @@
-"""Nhận diện biển số trên video: theo từng biển qua các khung hình rồi bỏ phiếu chữ đọc được.
+"""Nhận diện biển số trên video hoặc camera: theo từng biển qua các khung hình rồi bỏ phiếu chữ đọc được.
 
-Chạy:
+Chạy (thay xe.mp4 bằng 0 để dùng webcam, hoặc rtsp://... để dùng camera cổng, Ctrl+C để dừng):
     python nhan_bien_video.py xe.mp4 --model ket_qua/tim_bien/weights/best.pt --model-doc ket_qua/doc_bien/doc_bien.pt
 """
 
 from __future__ import annotations
 
 import argparse
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,6 +21,7 @@ from nhan_bien import CONF_CHU, NhanBien, ve
 SO_LAN_MIN = 2  # biển chỉ hiện ở một khung thì dễ là báo nhầm
 KHAC_CHU = 3  # hai lần đọc đều chắc mà khác từ 3 ký tự thì là hai xe khác nhau
 GIAY_MAT = 1.0  # quá lâu không thấy lại thì coi là biển khác
+GIAY_GOP = 30.0  # cùng biển số nhưng cách nhau lâu hơn thì là lượt khác, như xe vào rồi ra
 
 
 @dataclass
@@ -28,6 +30,7 @@ class VetBien:
     tu: float
     den: float
     so_lan: int = 0
+    da_bao: bool = False
     phieu: Counter = field(default_factory=Counter)
     conf_max: dict[str, float] = field(default_factory=dict)
 
@@ -83,19 +86,25 @@ class TheoDoi:
         return [vet_cua[j] for j in range(len(bien))]
 
     def ket_qua(self) -> pd.DataFrame:
-        """Mỗi biển một dòng. Vết bị đứt nhưng đọc ra cùng một biển số thì gộp lại."""
-        gop: dict[str, dict] = {}
-        for n, v in enumerate(v for v in self.vet if v.so_lan >= SO_LAN_MIN):
-            d = gop.setdefault(v.chu or f"?{n}", {"chu": v.chu, "chac": False, "so_lan": 0, "tu_giay": v.tu, "den_giay": v.den})
+        """Mỗi lượt xe một dòng. Vết bị đứt nhưng đọc ra cùng một biển số thì gộp lại."""
+        luot: list[dict] = []
+        cuoi: dict[str, dict] = {}
+        for v in self.vet:
+            if v.so_lan < SO_LAN_MIN:
+                continue
+            d = cuoi.get(v.chu) if v.chu else None
+            if d is None or v.tu - d["den_giay"] > GIAY_GOP:
+                d = cuoi[v.chu] = {"chu": v.chu, "chac": False, "so_lan": 0, "tu_giay": v.tu, "den_giay": v.den}
+                luot.append(d)
             d["chac"] |= v.chac
             d["so_lan"] += v.so_lan
-            d["tu_giay"], d["den_giay"] = min(d["tu_giay"], v.tu), max(d["den_giay"], v.den)
-        return pd.DataFrame(gop.values(), columns=["chu", "chac", "so_lan", "tu_giay", "den_giay"]).round(2)
+            d["den_giay"] = max(d["den_giay"], v.den)
+        return pd.DataFrame(luot, columns=["chu", "chac", "so_lan", "tu_giay", "den_giay"]).round(2)
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("video", type=Path)
+    ap.add_argument("video", help="tệp video, số thứ tự webcam hoặc địa chỉ rtsp://, http:// của camera")
     ap.add_argument("--model", type=Path, required=True, help="mô hình tìm biển đã train")
     ap.add_argument("--model-doc", type=Path, required=True, help="mô hình đọc chữ đã train")
     ap.add_argument("--model-nen", type=Path)
@@ -105,39 +114,54 @@ def main() -> None:
     ap.add_argument("--device", default=None)
     ap.add_argument("--ra", type=Path, default=Path("ket_qua/video"))
     args = ap.parse_args()
+    if args.buoc < 1:
+        raise SystemExit("--buoc phải từ 1 trở lên.")
 
-    vao = cv2.VideoCapture(str(args.video))
+    la_tep = Path(args.video).is_file()
+    ten = Path(args.video).stem if la_tep else time.strftime("camera_%Y%m%d_%H%M%S")
+    vao = cv2.VideoCapture(int(args.video) if not la_tep and args.video.isdigit() else args.video)
     if not vao.isOpened():
         raise SystemExit(f"Không mở được {args.video}")
     fps = vao.get(cv2.CAP_PROP_FPS) or 25.0
     may = NhanBien(args.model, args.model_xe, args.imgsz, args.device, args.model_doc, args.model_nen)
     theo_doi = TheoDoi()
     args.ra.mkdir(parents=True, exist_ok=True)
-    tep_ra = args.ra / f"{args.video.stem}_kq.mp4"
+    tep_ra, tep_bien = args.ra / f"{ten}_kq.mp4", args.ra / f"{ten}_bien.csv"
     ra = None
-    i = 0
-    while True:
-        co, anh = vao.read()
-        if not co:
-            break
-        if i % args.buoc == 0:
+    i, dau = 0, time.monotonic()
+    try:
+        while vao.grab():
+            i += 1
+            if (i - 1) % args.buoc:
+                continue
+            co, anh = vao.retrieve()
+            if not co:
+                continue
+            giay = (i - 1) / fps if la_tep else time.monotonic() - dau
             vat_the, bien = may(anh)
             nhan = [b for b in bien if b["xe"]]
-            for b, vet in zip(nhan, theo_doi.cap_nhat(nhan, i / fps)):
+            for b, vet in zip(nhan, theo_doi.cap_nhat(nhan, giay)):
                 b["chu"], b["chac"] = vet.chu, vet.chac
-            hinh = ve(anh, vat_the, bien)
-            if ra is None:
-                ra = cv2.VideoWriter(str(tep_ra), cv2.VideoWriter_fourcc(*"mp4v"), fps / args.buoc, hinh.shape[1::-1])
-            ra.write(hinh)
-        i += 1
+                if vet.chac and vet.so_lan >= SO_LAN_MIN and not vet.da_bao:
+                    vet.da_bao = True
+                    print(f"{giay:8.1f}s  {vet.chu}", flush=True)
+                    theo_doi.ket_qua().to_csv(tep_bien, index=False, encoding="utf-8-sig")
+            if la_tep:  # camera chạy cả ngày thì chỉ ghi bảng, không ghi hình
+                hinh = ve(anh, vat_the, bien)
+                if ra is None:
+                    ra = cv2.VideoWriter(str(tep_ra), cv2.VideoWriter_fourcc(*"mp4v"), fps / args.buoc, hinh.shape[1::-1])
+                ra.write(hinh)
+    except KeyboardInterrupt:
+        print("Đã dừng.")
     vao.release()
-    if ra is None:
+    if i == 0:
         raise SystemExit(f"{args.video} không có khung hình nào")
-    ra.release()
+    if ra is not None:
+        ra.release()
     bang = theo_doi.ket_qua()
-    bang.to_csv(args.ra / f"{args.video.stem}_bien.csv", index=False)
+    bang.to_csv(tep_bien, index=False, encoding="utf-8-sig")
     print(bang.to_string(index=False) if len(bang) else "Không có biển số nào gắn trên xe.")
-    print(f"Đã ghi {tep_ra}")
+    print(f"Đã ghi {tep_ra if la_tep else tep_bien}")
 
 
 if __name__ == "__main__":

@@ -26,6 +26,8 @@ DO_VAT = {13: "bang ghe", 56: "ghe", 57: "ghe sofa", 59: "giuong", 60: "ban"}
 
 # Các ngưỡng chọn trên tập val.
 CONF_XE = 0.15
+CONF_XE_YEU = 0.05  # khung xe yếu cỡ này chỉ được tính khi nền quanh biển trông rất giống xe
+CONF_NEN_CHAC = 0.9
 CONF_DO_VAT = 0.15
 CONF_BIEN = 0.25
 NOI_XE = 0.05  # nới khung xe mỗi phía 5% vì biển hay nằm sát mép
@@ -37,7 +39,7 @@ CONF_DO_VAT_SOI = 0.2
 
 VUNG_NEN = 4  # ô nền quanh biển, rộng gấp mấy lần cạnh dài của biển
 CO_NEN = 128
-CONF_NEN = 0.3  # xác suất nền là xe thấp hơn mức này thì loại
+CONF_NEN = 0.4  # xác suất nền là xe thấp hơn mức này thì loại
 
 CONF_CHU = 0.7  # ký tự kém chắc nhất dưới mức này thì đánh dấu là chưa chắc
 
@@ -82,13 +84,13 @@ def nam_tren(do_vat: VatThe, bien, conf: float) -> bool:
     )
 
 
-def xe_mang_bien(bien, vat_the: list[VatThe]) -> tuple[VatThe | None, str]:
+def xe_mang_bien(bien, vat_the: list[VatThe], conf_xe: float = CONF_XE) -> tuple[VatThe | None, str]:
     """Trả về (xe mang biển, "") hoặc (None, lý do loại)."""
     xe = [
         v
         for v in vat_the
         if v.lop in XE
-        and v.conf >= CONF_XE
+        and v.conf >= conf_xe
         and chua_tam(v.hop, bien, NOI_XE)
         and dien_tich(bien) <= TI_LE_XE * dien_tich(v.hop)
     ]
@@ -139,10 +141,12 @@ class NhanBien:
         return kq.boxes.data.cpu().numpy()
 
     def tim_vat_the(self, anh: np.ndarray) -> list[VatThe]:
-        hop = self._chay(self.xe, anh, imgsz=640, conf=min(CONF_XE, CONF_DO_VAT), classes=[*XE, *DO_VAT])
+        hop = self._chay(self.xe, anh, imgsz=640, conf=CONF_XE_YEU, classes=[*XE, *DO_VAT])
+        # Camera cổng bãi xe chụp gần, xe tràn khung hình nên cỡ 640 hay bỏ sót. Nhìn lại ở cỡ nhỏ thì ra.
+        hop = np.concatenate([hop, self._chay(self.xe, anh, imgsz=320, conf=CONF_XE_YEU, classes=[*XE])])
         ds = [(tuple(map(float, h[:4])), float(h[4]), int(h[5])) for h in hop]
         # Một chiếc bán tải hay bị khoanh hai lần, vừa là ô tô vừa là xe tải.
-        ds = bo_trung([d for d in ds if d[2] in XE], 0.8) + [d for d in ds if d[2] in DO_VAT]
+        ds = bo_trung([d for d in ds if d[2] in XE], 0.6) + [d for d in ds if d[2] in DO_VAT]
         return [VatThe(lop, conf, hop) for hop, conf, lop in ds]
 
     def tim_bien(self, anh: np.ndarray) -> list[tuple[tuple[float, ...], float]]:
@@ -152,6 +156,9 @@ class NhanBien:
     def xet(self, anh: np.ndarray, bien, vat_the: list[VatThe]) -> tuple[VatThe | None, str]:
         """Như xe_mang_bien, thêm một lượt soi gần quanh biển để tìm bàn ghế."""
         xe, ly_do = xe_mang_bien(bien, vat_the)
+        yeu = xe is None and self.nen is not None
+        if yeu:
+            xe, ly_do = xe_mang_bien(bien, vat_the, CONF_XE_YEU)
         if xe is None:
             return xe, ly_do
         x, y = (bien[0] + bien[2]) / 2, (bien[1] + bien[3]) / 2
@@ -162,7 +169,7 @@ class NhanBien:
         for h in self._chay(self.xe, vung, imgsz=416, conf=CONF_DO_VAT_SOI, classes=[*DO_VAT]):
             if nam_tren(VatThe(int(h[5]), float(h[4]), tuple(map(float, h[:4]))), trong_vung, CONF_DO_VAT_SOI):
                 return None, f"nam tren {DO_VAT[int(h[5])]}"
-        if self.nen is not None and self.nen_la_xe(anh, bien) < CONF_NEN:
+        if self.nen is not None and self.nen_la_xe(anh, bien) < (CONF_NEN_CHAC if yeu else CONF_NEN):
             return None, "nen khong phai xe"
         return xe, ""
 
@@ -172,7 +179,7 @@ class NhanBien:
 
     def __call__(self, anh: np.ndarray) -> tuple[list[VatThe], list[dict]]:
         vat_the = self.tim_vat_the(anh)
-        if not any(v.lop in XE and v.conf >= CONF_XE for v in vat_the):
+        if not any(v.lop in XE and (v.conf >= CONF_XE or self.nen is not None) for v in vat_the):
             return vat_the, []  # không có xe thì khỏi quét biển
         kq = []
         for hop, conf in self.tim_bien(anh):
@@ -244,7 +251,7 @@ def main() -> None:
             loai = XE[b["xe"].lop] if b["xe"] else ""
             dong.append([p.name, bool(b["xe"]), b["chu"], b["chac"], loai, b["ly_do"], round(b["conf"], 3), x1, y1, x2, y2])
     cot = ["anh", "nhan", "chu", "chac", "loai_xe", "ly_do_loai", "conf", "x1", "y1", "x2", "y2"]
-    pd.DataFrame(dong, columns=cot).to_csv(args.ra / "bien.csv", index=False)
+    pd.DataFrame(dong, columns=cot).to_csv(args.ra / "bien.csv", index=False, encoding="utf-8-sig")  # để Excel hiện đúng chữ Đ
     print(f"Đã ghi {args.ra}")
 
 

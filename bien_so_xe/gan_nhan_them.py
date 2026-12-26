@@ -94,6 +94,8 @@ def main() -> None:
         else:
             nhom = nhom[(nhom["conf"] >= CONF_CHAC) & nhom["chu"].map(dung_dang)]
         giu.append(nhom[nhom["chu"] != ""])
+    if not sum(map(len, giu)):
+        raise SystemExit("Không gán được biển nào, xem lại --model-doc và --data.")
     kq = pd.concat(giu)[["tep", "chu", "rong", "conf"]].round({"rong": 0, "conf": 3})
     kq.to_csv(args.ra / "nhan.csv", index=False)
     ve_soat(kq, args.ra / "soat.png")

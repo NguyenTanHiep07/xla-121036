@@ -132,3 +132,16 @@ def test_nhan_them_khong_lot_vao_val_test(tmp_path):
     b = td.doc_them(tep, {"30F11292"})
     assert list(b["chu"]) == ["51K82602"] and (b["tap"] == "train").all()
     assert b["tep"].iloc[0] == tmp_path / "anh/b.png"
+
+
+def test_chon_may():
+    assert db.chon_may("0") == "cuda:0"
+    assert db.chon_may("cpu") == "cpu"
+
+
+def test_tan_suat_lay_mau():
+    chu = pd.Series(["30A12345"] * 90 + ["29A1910"] * 10 + ["30A12345"] * 400)
+    that = np.arange(500) < 100
+    w = td.tan_suat(chu, that)
+    assert w[that].sum() == pytest.approx(0.5 * w.sum())
+    assert w[95] == pytest.approx(3 * w[0])

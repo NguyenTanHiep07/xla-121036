@@ -1,8 +1,10 @@
 # Nhận diện biển số xe
 
-Phần này độc lập với các bài tập và đồ án OCR trong repo. Có ba bước: tìm xe, tìm biển số gắn trên xe đó, rồi đọc chữ trên biển. Chạy được trên ảnh và video.
+Phần này độc lập với các bài tập và đồ án OCR trong repo. Có ba bước: tìm xe, tìm biển số gắn trên xe đó, rồi đọc chữ trên biển. Chạy được trên ảnh, video và camera. Nơi dùng chính là bãi giữ xe.
 
 ## Dữ liệu
+
+### Bộ ảnh gốc
 
 [Vietnamese license plates](https://www.kaggle.com/datasets/tanhphp/vietnamese-license-plates) trên Kaggle, khoảng 1,1 GB, giấy phép Apache 2.0. Ảnh xe máy, ô tô, xe tải lấy từ Google Images, gán nhãn hộp bao một lớp theo định dạng YOLO.
 
@@ -19,6 +21,17 @@ Bộ này xuất từ Roboflow: 2255 tệp ảnh nhưng chỉ có 728 ảnh gố
 | test | 107 | 107 | 151 |
 
 Cách này chỉ bắt được ảnh trùng hoặc gần trùng. Hai ảnh chụp cùng một xe ở góc khác nhau vẫn có thể lọt sang hai tập. Bộ ảnh cũng không có ảnh nào không có biển, nên chưa đo được mô hình hay báo nhầm tới mức nào trên cảnh không có xe.
+
+### Ảnh bãi xe
+
+Bộ gốc gần như không có ảnh camera cổng, nên `du_lieu.py --them` lấy thêm hai bộ trên Kaggle:
+
+- [Vietnam License Plate Segment Datasets](https://www.kaggle.com/datasets/duydieunguyen/licenseplates): 4578 ảnh, trong đó 2736 ảnh từ camera cổng (1747 xe máy, 989 ô tô), còn lại chụp trên phố.
+- [VNLicensePlate_yolov7](https://www.kaggle.com/datasets/bomaich/vnlicenseplate): 498 ảnh cắt từ video quay trong hầm xe và bãi đậu.
+
+Cả hai để giấy phép "Unknown". Dùng để học và thử thì được, còn muốn đưa vào hệ thống bán ra ngoài thì nên hỏi tác giả trước.
+
+Ở cổng, một xe vào ra nhiều lần nên có nhiều ảnh khác nhau của cùng một xe. Mình đọc biển số trong ảnh rồi chia theo biển số (và theo đoạn video), để một xe chỉ nằm ở một tập. Kết quả chia ghi sẵn trong `chia_bai_xe.csv`: 441 ảnh cho val, 637 ảnh cho tập đo riêng `bai_xe`, còn 3998 ảnh để train.
 
 Ảnh không mở được, thiếu tệp nhãn hoặc nhãn hỏng hết thì bị loại. Tệp nhãn rỗng được hiểu là ảnh không có biển. Danh sách lỗi ghi ở `ket_qua/du_lieu/loi_nhan.csv`.
 
@@ -46,10 +59,11 @@ source .venv/bin/activate
 pip install -r requirements.txt pytest
 python -m pytest tests
 
-python du_lieu.py                 # tải bộ ảnh rồi chia vào du_lieu/chia
+python du_lieu.py --them          # tải ba bộ ảnh rồi chia vào du_lieu/chia
 python train.py --thu             # chạy thử
 python train.py                   # train đủ, nên có GPU
 python danh_gia.py --model ket_qua/tim_bien/weights/best.pt
+python danh_gia.py --model ket_qua/tim_bien/weights/best.pt --tap bai_xe
 
 python train_doc.py               # train mô hình đọc chữ, dữ liệu 37 MB
 
@@ -58,7 +72,7 @@ python tao_anh_ngoai_xe.py
 python danh_gia_xe.py --model ket_qua/tim_bien/weights/best.pt --model-nen ket_qua/nen/weights/best.pt
 ```
 
-Trên Windows thêm `--chep` cho `du_lieu.py`, vì tạo liên kết cần quyền quản trị. Thêm `--help` để xem các tham số khác.
+Thêm `--help` để xem các tham số khác.
 
 ## Chỉ nhận biển gắn trên xe
 
@@ -68,10 +82,10 @@ python nhan_bien.py anh.jpg --model ket_qua/tim_bien/weights/best.pt --model-doc
 
 Có thể đưa vào một ảnh hoặc cả thư mục. Ảnh vẽ khung và `bien.csv` nằm trong `ket_qua/nhan_bien/`. Bỏ `--model-doc` thì không đọc chữ, bỏ `--model-nen` thì không có bước 4 bên dưới.
 
-1. YOLO26m có sẵn (train trên COCO) tìm ô tô, xe máy, xe buýt, xe tải. Không có xe thì dừng, không quét biển.
+1. YOLO26m có sẵn (train trên COCO) tìm ô tô, xe máy, xe buýt, xe tải, nhìn ở hai cỡ 640 và 320 vì camera cổng chụp gần, xe tràn khung hình thì cỡ 640 hay bỏ sót. Không có xe thì dừng, không quét biển.
 2. Mô hình đã train tìm biển số trong ảnh.
 3. Biển phải nằm trong khung một chiếc xe. Nếu nó nằm trên bàn, ghế đứng trước xe thì bị loại.
-4. Mô hình nhìn nền xem một ô vuông quanh biển, rộng gấp 4 lần biển. Chính cái biển được tô xám nên mô hình chỉ dựa vào thứ xung quanh. Nếu xung quanh không giống xe thì loại.
+4. Mô hình nhìn nền xem một ô vuông quanh biển, rộng gấp 4 lần biển. Chính cái biển được tô xám nên mô hình chỉ dựa vào thứ xung quanh. Nếu xung quanh không giống xe thì loại. Khung xe ở bước 1 mà yếu (0,05 đến 0,15) thì chỉ nhận khi bước này rất chắc (từ 0,9).
 
 Mô hình nhìn nền là YOLO26n phân loại, train bằng `train_nen.py` trên khoảng 10 nghìn ô ảnh: quanh biển thật và thân xe trong COCO train2017, đối lại là bàn ghế, người, đồ vật, và ghế ghép chắn trước xe.
 
@@ -120,13 +134,15 @@ Trong 85 biển ở ảnh test của bộ tìm biển (rộng từ 45 điểm �
 
 Mô hình vẫn hay nhầm M với N, đọc thừa một số ở biển cũ bốn số, và sai khi biển bị chụp xiên quá mạnh hoặc quá mờ. Chuỗi in ra đúng như mô hình đọc, không tự sửa cho hợp dạng biển.
 
-## Video
+## Video và camera
 
 ```bash
 python nhan_bien_video.py xe.mp4 --model ket_qua/tim_bien/weights/best.pt --model-doc ket_qua/doc_bien/doc_bien.pt --model-nen ket_qua/nen/weights/best.pt
 ```
 
-Mỗi biển được theo qua các khung hình, các lần đọc bỏ phiếu cho nhau. Trong `ket_qua/video/` có video đã vẽ khung và bảng `*_bien.csv`, mỗi biển số một dòng kèm giây xuất hiện. Mặc định xử lý một trong ba khung, chỉnh bằng `--buoc`. Mới thử trên video dựng từ ảnh chụp, chưa thử video quay ngoài đường.
+Mỗi biển được theo qua các khung hình, các lần đọc bỏ phiếu cho nhau. Biển nào đủ chắc thì in ra ngay. Trong `ket_qua/video/` có video đã vẽ khung và bảng `*_bien.csv`, mỗi lượt xe một dòng kèm giây xuất hiện. Cùng biển số mà cách nhau quá 30 giây thì tính là lượt khác, như xe vào rồi ra. Mặc định xử lý một trong ba khung, chỉnh bằng `--buoc`.
+
+Thay `xe.mp4` bằng `0` để dùng webcam, hoặc địa chỉ `rtsp://...` của camera cổng. Khi đó chỉ ghi bảng, không ghi hình, bấm Ctrl+C để dừng. Phần này mới thử trên video dựng từ ảnh chụp và luồng camera giả lập, chưa thử với camera thật.
 
 ## Trang thử
 
@@ -141,9 +157,9 @@ Chọn một ảnh, trang vẽ khung xe, khung biển và ghi chữ đọc đư�
 
 | Tệp | Nội dung |
 |---|---|
-| `danh_gia/tong.csv` | mAP50, mAP50-95, precision, recall trên tập test |
-| `danh_gia/theo_loai.csv` | recall riêng cho biển dài và biển vuông, ở conf 0,25 và IoU 0,5 |
-| `danh_gia/bien_bi_sot.png` | tối đa 12 ảnh có biển bị sót |
+| `danh_gia/<tập>/tong.csv` | mAP50, mAP50-95, precision, recall trên tập `test` hoặc `bai_xe` |
+| `danh_gia/<tập>/theo_loai.csv` | recall riêng cho biển dài và biển vuông, ở conf 0,25 và IoU 0,5 |
+| `danh_gia/<tập>/bien_bi_sot.png` | tối đa 12 ảnh có biển bị sót |
 | `doc_bien/test.csv` | chuỗi đọc được của từng biển thật trong tập test, cột `sai` là số ký tự sai |
 | `danh_gia_xe/tong.csv` | số biển được nhận khi có và không có bước tìm xe |
 | `danh_gia_xe/nhan_nham/` | ảnh có biển ngoài xe mà vẫn bị nhận |

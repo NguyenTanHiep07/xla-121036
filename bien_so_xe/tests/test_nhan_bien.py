@@ -112,3 +112,18 @@ def test_tai_thieu_thi_bao_loi(tmp_path, monkeypatch):
     assert not (tmp_path / "a.jpg").exists()
     monkeypatch.setattr(tao.urllib.request, "urlopen", lambda *a, **k: Gia(b"0123456789"))
     assert tao.tai("http://x/a.jpg", tmp_path / "a.jpg").read_bytes() == b"0123456789"
+
+
+def test_xe_mo_nhat_phai_co_nen_giong_xe(monkeypatch):
+    may = object.__new__(nb.NhanBien)
+    may.nen, may.xe = object(), None
+    monkeypatch.setattr(may, "_chay", lambda *a, **k: np.empty((0, 6)), raising=False)
+    yeu = nb.VatThe(3, 0.08, O_TO.hop)
+    anh = np.zeros((600, 700, 3), np.uint8)
+    for diem, nhan in ((0.95, True), (0.6, False)):
+        monkeypatch.setattr(may, "nen_la_xe", lambda *a, diem=diem: diem, raising=False)
+        assert (may.xet(anh, BIEN, [yeu])[0] is yeu) == nhan
+        assert may.xet(anh, BIEN, [O_TO])[0] is O_TO
+        assert may.xet(anh, BIEN, [])[0] is None
+    may.nen = None
+    assert may.xet(anh, BIEN, [yeu])[0] is None

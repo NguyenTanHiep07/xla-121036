@@ -128,11 +128,14 @@ class DocBien(nn.Module):
         return kq
 
 
-def nap(tep: Path | str, device: str | None = None) -> DocBien:
+def chon_may(device: str | None) -> str:
     if device is None:
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-    elif device.isdigit():  # ultralytics viết GPU là "0", torch cần "cuda:0"
-        device = f"cuda:{device}"
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    # ultralytics viết GPU là "0", torch cần "cuda:0".
+    return f"cuda:{device}" if device.isdigit() else device
+
+
+def nap(tep: Path | str, device: str | None = None) -> DocBien:
     model = DocBien()
     model.load_state_dict(torch.load(tep, map_location="cpu", weights_only=True))
-    return model.to(device).eval()
+    return model.to(chon_may(device)).eval()

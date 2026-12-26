@@ -5,7 +5,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from nhan_bien_video import GIAY_MAT, TheoDoi
+from nhan_bien_video import GIAY_GOP, GIAY_MAT, TheoDoi
 
 
 def bien(x: float, chu: str, conf: float = 0.9) -> dict:
@@ -56,3 +56,17 @@ def test_xe_khac_vao_dung_cho_cu_thi_tach():
     for i, chu in enumerate(["51L55255"] * 3 + ["29H68397"] * 3):
         td.cap_nhat([bien(100, chu)], i * 0.1)
     assert sorted(td.ket_qua()["chu"]) == ["29H68397", "51L55255"]
+
+
+def test_xe_vao_roi_ra_la_hai_luot():
+    td = TheoDoi()
+    for t in (0, 0.1, GIAY_GOP + 5, GIAY_GOP + 5.1):
+        td.cap_nhat([bien(100, "30A12345")], t)
+    assert list(td.ket_qua()["tu_giay"]) == [0, GIAY_GOP + 5]
+
+
+def test_bien_khong_doc_duoc_khong_bi_gop_chung():
+    td = TheoDoi()
+    for i in range(3):
+        td.cap_nhat([bien(100, "", 0.0), bien(900, "", 0.0)], i * 0.1)
+    assert len(td.ket_qua()) == 2

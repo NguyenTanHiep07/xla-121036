@@ -22,8 +22,8 @@ CANH_MAX = 1920
 TEN_XE = {2: "Ô tô", 3: "Xe máy", 5: "Xe buýt", 7: "Xe tải"}
 
 
-@st.cache_resource(show_spinner="Đang nạp mô hình...")
-def nap_may(model_bien: str, model_doc: str, model_nen: str) -> NhanBien:
+@st.cache_resource(show_spinner="Đang nạp mô hình...", max_entries=1)
+def nap_may(model_bien: str, model_doc: str, model_nen: str, sua_luc: tuple[float, ...]) -> NhanBien:
     return NhanBien(model_bien, model_doc=model_doc, model_nen=model_nen)
 
 
@@ -39,7 +39,8 @@ def main() -> None:
     model_bien = st.sidebar.text_input("Mô hình tìm biển", str(MODEL_BIEN))
     model_doc = st.sidebar.text_input("Mô hình đọc chữ", str(MODEL_DOC))
     model_nen = st.sidebar.text_input("Mô hình nhìn nền", str(MODEL_NEN))
-    thieu = [m for m in (model_bien, model_doc, model_nen) if not Path(m).is_file()]
+    tep_model = (model_bien, model_doc, model_nen)
+    thieu = [m for m in tep_model if not Path(m).is_file()]
     if thieu:
         st.error(f"Chưa có {', '.join(thieu)}. Train hoặc chép mô hình vào rồi tải lại trang.")
         return
@@ -49,10 +50,10 @@ def main() -> None:
         return
     try:
         anh = mo_anh(tep)
-    except (OSError, Image.DecompressionBombError):
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
         st.error("Không đọc được ảnh này.")
         return
-    vat_the, bien = nap_may(model_bien, model_doc, model_nen)(anh)
+    vat_the, bien = nap_may(*tep_model, tuple(Path(m).stat().st_mtime for m in tep_model))(anh)
     nhan = [b for b in bien if b["xe"]]
 
     trai, phai = st.columns([2, 1])

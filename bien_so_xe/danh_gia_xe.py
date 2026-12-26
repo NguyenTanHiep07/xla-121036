@@ -29,7 +29,7 @@ def main() -> None:
     ap.add_argument("--model-nen", type=Path, help="mô hình của train_nen.py, bỏ trống thì không dùng")
     ap.add_argument("--data", type=Path, default=Path("du_lieu/chia/data.yaml"))
     ap.add_argument("--ngoai-xe", type=Path, default=Path("du_lieu/ngoai_xe"))
-    ap.add_argument("--tap", choices=("val", "test"), default="test")
+    ap.add_argument("--tap", choices=("val", "test", "bai_xe"), default="test", help="bai_xe chỉ có biển trên xe, không có ảnh ghép bàn ghế")
     ap.add_argument("--imgsz", type=int, default=640)
     ap.add_argument("--device", default=None)
     ap.add_argument("--ra", type=Path, default=Path("ket_qua/danh_gia_xe"))
@@ -60,7 +60,8 @@ def main() -> None:
         that = hop_xyxy([[(x - w / 2) * rong, (y - h / 2) * cao, (x + w / 2) * rong, (y + h / 2) * cao] for x, y, w, h in hop])
         dong.append({"kieu": "tren_xe", **do(anh, that)})
     thu_muc = args.ngoai_xe / args.tap
-    for r in pd.read_csv(thu_muc / "bien.csv").itertuples():
+    ghep_ghe = pd.read_csv(thu_muc / "bien.csv") if args.tap != "bai_xe" else pd.DataFrame()
+    for r in ghep_ghe.itertuples():
         kq = do(doc_anh(thu_muc / "images" / r.anh), hop_xyxy([[r.x1, r.y1, r.x2, r.y2]]))
         if kq["co_tim_xe"]:
             ghi_anh(args.ra / "nhan_nham" / r.anh, kq["_ve"]())

@@ -33,7 +33,8 @@ def main() -> None:
     if not args.data.exists():
         raise SystemExit(f"Chưa có {args.data}, chạy du_lieu.py trước.")
 
-    YOLO(args.model).train(
+    model = YOLO(args.model)
+    model.train(
         data=str(args.data.resolve()),
         epochs=2 if args.thu else args.epochs,
         fraction=0.1 if args.thu else 1.0,
@@ -46,6 +47,8 @@ def main() -> None:
         name="chay_thu" if args.thu else "tim_bien",
         exist_ok=args.thu,
     )
+    # Train lần hai thì ultralytics ghi sang thư mục mới, đừng lấy nhầm best.pt cũ.
+    print(f"Mô hình tốt nhất: {model.trainer.best}")
 
 
 if __name__ == "__main__":
