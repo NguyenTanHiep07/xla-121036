@@ -43,7 +43,7 @@ def test_mat_dau_roi_thay_lai_thi_gop():
         td.cap_nhat([bien(100, "30A12345")], t)
         td.cap_nhat([], t + 0.05)
     kq = td.ket_qua()
-    assert len(td.vet) == 2 and len(kq) == 1
+    assert len(td.xong + td.vet) == 2 and len(kq) == 1
     assert kq.loc[0, "tu_giay"] == 0 and kq.loc[0, "den_giay"] == pytest.approx(GIAY_MAT + 2.1)
 
 

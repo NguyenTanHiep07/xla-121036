@@ -3,6 +3,7 @@
 Chạy:
     python train_doc.py                    # tải bộ ảnh qua kagglehub rồi train
     python train_doc.py --nguon <thư mục>  # dùng bộ ảnh đã tải
+    python train_doc.py --vnlp             # thêm 37 nghìn biển chụp thật của bộ VNLP
 """
 
 from __future__ import annotations
@@ -24,6 +25,8 @@ from tim_nguon import tim_nguon
 
 CONF_KHO = 0.7
 BO_KAGGLE = "topkek69/vietnamese-license-plate-ocr"
+BO_VNLP = "saimonv/iot-parking-plates"
+SO_VAL_VNLP = 1000
 
 
 def doc_bang(nguon: Path) -> pd.DataFrame:
@@ -63,6 +66,20 @@ def doc_them(tep: Path, cam: set[str]) -> pd.DataFrame:
     b["Name"], b["tep"] = b["tep"], [tep.parent / t for t in b["tep"]]
     b["chu"], b["that"], b["tap"] = b["chu"].map(chuan_hoa), True, "train"
     return b[b["chu"].str.len().between(6, SO_O) & ~b["chu"].isin(cam)]
+
+
+def doc_vnlp(nguon: Path) -> pd.DataFrame:
+    """Biển đã cắt của bộ VNLP, chia sẵn theo biển số nên không biển nào nằm ở hai tập."""
+    goc = next(iter(nguon.rglob("ocr/train.csv")), None)
+    if goc is None:
+        raise FileNotFoundError(f"Không thấy ocr/train.csv trong {nguon}")
+    b = pd.concat([pd.read_csv(goc.with_name(f"{t}.csv"), dtype=str).assign(tap=t) for t in ("train", "val", "test")], ignore_index=True)
+    b["Name"], b["tep"] = "vnlp/" + b["path"], [goc.parent / t for t in b["path"]]
+    b["chu"], b["that"] = b["label"].map(chuan_hoa), True
+    b = b[b["chu"].str.len().between(6, SO_O)]
+    val = b[b["tap"] == "val"]
+    b.loc[val.index.difference(val.sample(min(SO_VAL_VNLP, len(val)), random_state=0).index), "tap"] = "bo"  # chấm mỗi epoch thì ngần này là đủ
+    return b
 
 
 def loa_den(anh: np.ndarray, rng: np.random.Generator) -> np.ndarray:
@@ -218,18 +235,19 @@ class BoBien(Dataset):
 
 
 def tan_suat(chu: pd.Series, that: np.ndarray) -> np.ndarray:
-    """Dạng ít gặp như 29V 1910 hay 49019BD và chữ cái ít gặp được gặp nhiều hơn, còn biển thật chiếm một nửa mỗi epoch.
+    """Dạng ít gặp như 29V 1910 hay 49019BD, chữ cái và mã tỉnh ít gặp được gặp nhiều hơn, còn biển thật chiếm hai phần ba mỗi epoch.
 
     Bộ ảnh có số biển sê-ri M gấp hơn ba lần sê-ri N, để nguyên thì mô hình hay đọc N thành M.
+    Bộ VNLP thì ba phần tư là biển 36.
     """
     dang = chu.str.replace(r"\d", "0", regex=True).str.replace(r"[^0]", "A", regex=True)
     chu_cai = chu.str.extract(r"^\d\d([^\d])", expand=False).fillna("")
     trong_so = np.ones(len(chu))
-    for cot in (dang, chu_cai):
+    for cot in (dang, chu_cai, chu.str[:2]):
         dem = cot.groupby([that, cot]).transform("size")
         trong_so *= np.sqrt(dem.groupby(that).transform("max") / dem).clip(upper=4).to_numpy()
-    for nhom in (that, ~that):
-        trong_so[nhom] /= trong_so[nhom].sum()
+    for nhom, phan in ((that, 2), (~that, 1)):
+        trong_so[nhom] *= phan / trong_so[nhom].sum()
     return trong_so
 
 
@@ -263,7 +281,8 @@ def chep(model: DocBien) -> dict:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--nguon", help=f"bỏ trống thì lấy {BO_KAGGLE} qua kagglehub")
-    ap.add_argument("--them", type=Path, help="nhan.csv của gan_nhan_them.py")
+    ap.add_argument("--vnlp", nargs="?", const="", help=f"thêm bộ VNLP, không ghi thư mục thì tải {BO_VNLP}")
+    ap.add_argument("--them", type=Path, nargs="+", default=[], help="các tệp nhan.csv của gan_nhan_them.py")
     ap.add_argument("--tu", type=Path, help="train tiếp từ mô hình đã có")
     ap.add_argument("--epochs", type=int, default=40)
     ap.add_argument("--batch", type=int, default=128)
@@ -276,8 +295,11 @@ def main() -> None:
     torch.manual_seed(0)
     b = doc_bang(tim_nguon(args.nguon, BO_KAGGLE))
     b["tap"] = chia(b)
-    if args.them:
-        b = pd.concat([b, doc_them(args.them, set(b.loc[b["tap"].isin(["val", "test"]), "chu"]))], ignore_index=True)
+    if args.vnlp is not None:
+        b = pd.concat([b, doc_vnlp(tim_nguon(args.vnlp, BO_VNLP))], ignore_index=True)
+    cam = set(b.loc[b["tap"].isin(["val", "test"]), "chu"])
+    b = b[(b["tap"] != "train") | ~b["chu"].isin(cam)]  # biển số trong val, test thì không được có trong train
+    b = pd.concat([b, *(doc_them(t, cam) for t in args.them)], ignore_index=True)
     args.ra.mkdir(parents=True, exist_ok=True)
     b[b["that"]][["Name", "chu", "tap"]].to_csv(args.ra / "chia_tap.csv", index=False)
     print(b.groupby(["tap", "that"]).size().to_string(), "\n")
@@ -349,7 +371,9 @@ def main() -> None:
     test["sai"] = [khoang_cach(d, c) for d, c in zip(test["doc"], test["chu"])]
     test[["Name", "chu", "doc", "conf", "sai"]].to_csv(args.ra / "test.csv", index=False)
     print("\nTập test (biển thật):")
-    for ten, t in (("ô tô", test[test["Name"].str.startswith("car_")]), ("xe máy", test[test["Name"].str.startswith("mb_")]), ("tất cả", test)):
+    for ten, t in (("ô tô", test[test["Name"].str.startswith("car_")]), ("xe máy", test[test["Name"].str.startswith("mb_")]), ("VNLP", test[test["Name"].str.startswith("vnlp/")])):
+        if t.empty:
+            continue
         print(f"  {ten}: đúng cả biển {(t['sai'] == 0).sum()}/{len(t)} ({100 * (t['sai'] == 0).mean():.1f}%), CER {100 * t['sai'].sum() / t['chu'].str.len().sum():.2f}%")
 
 

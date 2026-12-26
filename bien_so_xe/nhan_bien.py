@@ -22,6 +22,9 @@ from du_lieu import DUOI_ANH, doc_anh, ghi_anh
 
 # Mã lớp COCO của mô hình tìm xe có sẵn.
 XE = {2: "o to", 3: "xe may", 5: "xe buyt", 7: "xe tai"}
+# Xe đạp và xe đạp điện không có biển số. Nhưng xe máy điện loại nhỏ hay bị nhận thành xe đạp mà lại có biển,
+# nên biển trên "xe đạp" vẫn được nhận nếu nền quanh biển rất giống xe.
+XE_DAP = {1: "xe dap"}
 DO_VAT = {13: "bang ghe", 56: "ghe", 57: "ghe sofa", 59: "giuong", 60: "ban"}
 
 # Các ngưỡng chọn trên tập val.
@@ -88,18 +91,19 @@ def nam_tren(do_vat: VatThe, bien, conf: float) -> bool:
     )
 
 
-def xe_mang_bien(bien, vat_the: list[VatThe], conf_xe: float = CONF_XE) -> tuple[VatThe | None, str]:
+def xe_mang_bien(bien, vat_the: list[VatThe], conf_xe: float = CONF_XE, loai=XE) -> tuple[VatThe | None, str]:
     """Trả về (xe mang biển, "") hoặc (None, lý do loại)."""
     xe = [
         v
         for v in vat_the
-        if v.lop in XE
+        if v.lop in loai
         and v.conf >= conf_xe
         and chua_tam(v.hop, bien, NOI_XE)
         and dien_tich(bien) <= TI_LE_XE * dien_tich(v.hop)
     ]
     if not xe:
         return None, "khong nam tren xe"
+    xe = [v for v in xe if v.lop in XE] or xe
     # Nhiều xe chồng nhau thì lấy khung nhỏ nhất ôm được biển, thường là xe phía trước.
     gan = min(xe, key=lambda v: dien_tich(v.hop))
     for v in vat_the:
@@ -145,13 +149,13 @@ class NhanBien:
         return kq.boxes.data.cpu().numpy()
 
     def tim_vat_the(self, anh: np.ndarray) -> list[VatThe]:
-        hop = self._chay(self.xe, anh, imgsz=640, conf=CONF_XE_YEU, classes=[*XE, *DO_VAT])
+        hop = self._chay(self.xe, anh, imgsz=640, conf=CONF_XE_YEU, classes=[*XE, *XE_DAP, *DO_VAT])
         for co in (*CO_XE_GAN, *CO_XE_VOT):
             if co in CO_XE_GAN or not np.isin(hop[:, 5], [*XE]).any():
-                hop = np.concatenate([hop, self._chay(self.xe, anh, imgsz=co, conf=CONF_XE_YEU, classes=[*XE])])
+                hop = np.concatenate([hop, self._chay(self.xe, anh, imgsz=co, conf=CONF_XE_YEU, classes=[*XE, *XE_DAP])])
         ds = [(tuple(map(float, h[:4])), float(h[4]), int(h[5])) for h in hop]
         # Một chiếc bán tải hay bị khoanh hai lần, vừa là ô tô vừa là xe tải.
-        ds = bo_trung([d for d in ds if d[2] in XE], 0.6) + [d for d in ds if d[2] in DO_VAT]
+        ds = [x for nhom in (XE, XE_DAP) for x in bo_trung([d for d in ds if d[2] in nhom], 0.6)] + [d for d in ds if d[2] in DO_VAT]
         return [VatThe(lop, conf, hop) for hop, conf, lop in ds]
 
     def tim_bien(self, anh: np.ndarray) -> list[tuple[tuple[float, ...], float]]:
@@ -163,7 +167,7 @@ class NhanBien:
         xe, ly_do = xe_mang_bien(bien, vat_the)
         yeu = xe is None and self.nen is not None
         if yeu:
-            xe, ly_do = xe_mang_bien(bien, vat_the, CONF_XE_YEU)
+            xe, ly_do = xe_mang_bien(bien, vat_the, CONF_XE_YEU, XE | XE_DAP)
         if xe is None:
             return xe, ly_do
         x, y = (bien[0] + bien[2]) / 2, (bien[1] + bien[3]) / 2
@@ -188,7 +192,7 @@ class NhanBien:
 
     def __call__(self, anh: np.ndarray) -> tuple[list[VatThe], list[dict]]:
         vat_the = self.tim_vat_the(anh)
-        if not any(v.lop in XE and (v.conf >= CONF_XE or self.nen is not None) for v in vat_the):
+        if not any(v.lop in XE and v.conf >= CONF_XE or v.lop in XE | XE_DAP and self.nen is not None for v in vat_the):
             return vat_the, []  # không có xe thì khỏi quét biển
         kq = []
         for hop, conf in self.tim_bien(anh):
@@ -204,6 +208,13 @@ class NhanBien:
             b["chu"], b["conf_chu"], b["chac"] = chu, conf, conf >= CONF_CHU and dung_dang(chu)
 
 
+def ten_loai(xe: VatThe, bien: dict | None = None) -> str:
+    """Tên loại xe để ghi bảng. Xe đã có biển số thì không thể là xe đạp."""
+    if bien is None:
+        return (XE | XE_DAP)[xe.lop]
+    return "xe may dien" if "MĐ" in bien["chu"] else XE.get(xe.lop, "xe may")
+
+
 def ve(anh: np.ndarray, vat_the: list[VatThe], bien: list[dict]) -> np.ndarray:
     """Xe khung xanh dương, biển được nhận khung xanh lá, biển bị loại khung đỏ."""
     ra = anh.copy()
@@ -216,8 +227,8 @@ def ve(anh: np.ndarray, vat_the: list[VatThe], bien: list[dict]) -> np.ndarray:
         cv2.putText(ra, chu, (x1, max(y1 - 5, int(20 * co))), cv2.FONT_HERSHEY_SIMPLEX, co, mau, day)
 
     for v in vat_the:
-        if v.lop in XE and v.conf >= CONF_XE:
-            khung(v.hop, (255, 128, 0), XE[v.lop])
+        if v.lop in XE | XE_DAP and v.conf >= CONF_XE:
+            khung(v.hop, (255, 128, 0), ten_loai(v))
     for b in bien:
         # OpenCV không vẽ được chữ Đ.
         chu = b["chu"].replace("Đ", "D") + ("" if b["chac"] else "?") if b["chu"] else "bien so"
@@ -252,12 +263,12 @@ def main() -> None:
             continue
         vat_the, bien = may(anh)
         ghi_anh(args.ra / p.name, ve(anh, vat_the, bien))
-        so_xe = sum(v.lop in XE and v.conf >= CONF_XE for v in vat_the)
+        so_xe = sum(v.lop in XE | XE_DAP and v.conf >= CONF_XE for v in vat_the)
         nhan = [b for b in bien if b["xe"]]
         print(f"{p.name}: {so_xe} xe, nhận {len(nhan)} biển, loại {len(bien) - len(nhan)}", *(b["chu"] + ("" if b["chac"] else "?") for b in nhan if b["chu"]))
         for b in bien:
             x1, y1, x2, y2 = (round(v, 1) for v in b["hop"])
-            loai = XE[b["xe"].lop] if b["xe"] else ""
+            loai = ten_loai(b["xe"], b) if b["xe"] else ""
             dong.append([p.name, bool(b["xe"]), b["chu"], b["chac"], loai, b["ly_do"], round(b["conf"], 3), x1, y1, x2, y2])
     cot = ["anh", "nhan", "chu", "chac", "loai_xe", "ly_do_loai", "conf", "x1", "y1", "x2", "y2"]
     pd.DataFrame(dong, columns=cot).to_csv(args.ra / "bien.csv", index=False, encoding="utf-8-sig")  # để Excel hiện đúng chữ Đ
