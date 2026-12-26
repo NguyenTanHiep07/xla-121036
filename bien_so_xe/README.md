@@ -1,6 +1,6 @@
 # Nhận diện biển số xe
 
-Phần này độc lập với các bài tập và đồ án OCR trong repo. Hiện có hai bước: tìm xe, rồi tìm biển số gắn trên xe đó. Bước đọc ký tự làm sau.
+Phần này độc lập với các bài tập và đồ án OCR trong repo. Có ba bước: tìm xe, tìm biển số gắn trên xe đó, rồi đọc chữ trên biển.
 
 ## Dữ liệu
 
@@ -29,7 +29,7 @@ Cách này chỉ bắt được ảnh trùng hoặc gần trùng. Hai ảnh ch�
 3. Chạy đến hết phần 2 (chạy thử), xem lưới ảnh `soat_nhan.png` để soát nhãn.
 4. Nếu ổn, bấm **Save Version** → **Save & Run All** để Kaggle tự chạy hết, tắt máy cũng được.
 
-Kết quả nằm trong `ket_qua/` ở tab **Output**: `tim_bien/weights/best.pt` là mô hình, `danh_gia/` và `danh_gia_xe/` là số đo trên tập test.
+Kết quả nằm trong `ket_qua/` ở tab **Output**: `tim_bien/weights/best.pt` là mô hình tìm biển, `doc_bien/doc_bien.pt` là mô hình đọc chữ, `danh_gia/` và `danh_gia_xe/` là số đo trên tập test.
 
 Phiên GPU dài tối đa 12 giờ. Nếu bị ngắt giữa chừng, thêm output của lần trước vào notebook mới, chép thư mục `ket_qua/` của nó vào `/kaggle/working/`, chạy lại phần 1 rồi:
 
@@ -51,6 +51,8 @@ python train.py --thu             # chạy thử
 python train.py                   # train đủ, nên có GPU
 python danh_gia.py --model ket_qua/tim_bien/weights/best.pt
 
+python train_doc.py               # train mô hình đọc chữ, dữ liệu 37 MB
+
 python tao_anh_ngoai_xe.py        # tải khoảng 250 MB nhãn COCO
 python danh_gia_xe.py --model ket_qua/tim_bien/weights/best.pt
 ```
@@ -60,10 +62,10 @@ Trên Windows thêm `--chep` cho `du_lieu.py`, vì tạo liên kết cần quy�
 ## Chỉ nhận biển gắn trên xe
 
 ```bash
-python nhan_bien.py anh.jpg --model ket_qua/tim_bien/weights/best.pt
+python nhan_bien.py anh.jpg --model ket_qua/tim_bien/weights/best.pt --model-doc ket_qua/doc_bien/doc_bien.pt
 ```
 
-Có thể đưa vào một ảnh hoặc cả thư mục. Ảnh vẽ khung và `bien.csv` nằm trong `ket_qua/nhan_bien/`.
+Có thể đưa vào một ảnh hoặc cả thư mục. Ảnh vẽ khung và `bien.csv` nằm trong `ket_qua/nhan_bien/`. Bỏ `--model-doc` thì chỉ tìm biển, không đọc chữ.
 
 1. YOLO26m có sẵn (train trên COCO) tìm ô tô, xe máy, xe buýt, xe tải. Không có xe thì dừng, không quét biển.
 2. Mô hình đã train tìm biển số trong ảnh.
@@ -84,6 +86,36 @@ Hạn chế:
 - Ảnh chụp sát chỉ thấy biển, không thấy xe thì biển thật cũng có thể bị loại.
 - Ba loại ảnh "nên loại" là ảnh ghép, chưa phải ảnh chụp biển đặt trên bàn ghế ngoài đời.
 
+## Đọc chữ trên biển
+
+Train bằng [Vietnamese license plate OCR](https://www.kaggle.com/datasets/topkek69/vietnamese-license-plate-ocr) (Apache 2.0): 1198 biển ô tô, xe máy chụp thật, còn lại là biển dựng bằng máy. Val và test chỉ lấy biển thật. Cùng một số xe thì chỉ nằm ở một tập.
+
+`doc_bien.py` là một CNN nhỏ kèm attention, khoảng 0,8 triệu tham số. Ảnh biển đưa về xám 96x160, mô hình đoán thẳng từng ký tự theo thứ tự nên biển một dòng và hai dòng dùng chung, không phải tách dòng. Khi train có hai việc làm thêm:
+
+- Xoay, làm xiên ảnh nhiều hơn với biển vuông, vì biển xe máy thường chụp nghiêng.
+- Tráo ký tự trên biển dựng sẵn, vì bộ ảnh có rất ít sê-ri hai chữ cái kiểu 29-AC.
+
+Kết quả sau 30 epoch, train bằng CPU:
+
+| Bộ đo | Số biển | Đúng cả biển | Tỉ lệ ký tự sai (CER) |
+|---|---|---|---|
+| Test, ô tô | 142 | 129 | 1,52% |
+| Test, xe máy | 152 | 133 | 1,44% |
+| Biển cắt từ bộ ảnh tìm biển, tự đọc bằng mắt để đối chiếu | 78 | 71 | 1,21% |
+
+Chạy cả ba bước trên 85 biển trong ảnh test (rộng từ 45 điểm ảnh trở lên): tìm được 81, đọc đúng 71. Biển nào có ký tự kém chắc hoặc sai dạng biển Việt Nam thì có dấu `?` và cột `chac` là False. Trong 69 biển được coi là chắc có 67 biển đúng. Một phần các biển này đã dùng để chỉnh cách train, nên số đo chạy cả ba bước hơi lạc quan.
+
+Mô hình hay nhầm M với N, 8 với B hoặc 0, và đọc kém khi biển xe máy bị chụp xiên mạnh. Chuỗi in ra đúng như mô hình đọc, không tự sửa cho hợp dạng biển.
+
+## Trang thử
+
+```bash
+pip install streamlit
+streamlit run app.py
+```
+
+Chọn một ảnh, trang vẽ khung xe, khung biển và ghi chữ đọc được. Cần có sẵn hai tệp mô hình trong `ket_qua/`, hoặc sửa đường dẫn ở cột bên trái.
+
 ## Đọc kết quả
 
 | Tệp | Nội dung |
@@ -91,6 +123,7 @@ Hạn chế:
 | `danh_gia/tong.csv` | mAP50, mAP50-95, precision, recall trên tập test |
 | `danh_gia/theo_loai.csv` | recall riêng cho biển dài và biển vuông, ở conf 0,25 và IoU 0,5 |
 | `danh_gia/bien_bi_sot.png` | tối đa 12 ảnh có biển bị sót |
+| `doc_bien/test.csv` | chuỗi đọc được của từng biển thật trong tập test, cột `sai` là số ký tự sai |
 | `danh_gia_xe/tong.csv` | số biển được nhận khi có và không có bước tìm xe |
 | `danh_gia_xe/nhan_nham/` | ảnh có biển ngoài xe mà vẫn bị nhận |
 

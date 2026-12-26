@@ -1,7 +1,9 @@
-"""Tìm xe trước, rồi chỉ nhận những biển số nằm trên xe.
+"""Tìm xe trước, chỉ nhận những biển số nằm trên xe, rồi đọc chữ trên biển.
 
 Chạy trên một ảnh hoặc cả thư mục:
-    python nhan_bien.py anh.jpg --model ket_qua/tim_bien/weights/best.pt
+    python nhan_bien.py anh.jpg --model ket_qua/tim_bien/weights/best.pt --model-doc ket_qua/doc_bien/doc_bien.pt
+
+Bỏ --model-doc thì chỉ tìm, không đọc.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import numpy as np
 import pandas as pd
 from ultralytics import YOLO
 
+from doc_bien import LE, dung_dang, nap
 from du_lieu import DUOI_ANH
 
 # Mã lớp COCO của mô hình tìm xe có sẵn.
@@ -26,11 +29,13 @@ CONF_XE = 0.15
 CONF_DO_VAT = 0.15
 CONF_BIEN = 0.25
 NOI_XE = 0.05  # nới khung xe mỗi phía 5% vì biển hay nằm sát mép
-TI_LE_BIEN_XE = 0.5  # biển chiếm quá nửa khung xe thì khung đó không phải là xe
-TI_LE_BIEN_DO_VAT = 0.8
+TI_LE_XE = 0.5  # biển chiếm quá nửa khung xe thì khung đó không phải là xe
+TI_LE_DO_VAT = 0.8
 # Soi lại vùng rộng gấp 3 lần biển: bàn ghế nhỏ đứng trước xe thường chỉ lộ ra khi phóng to.
 VUNG_SOI = 3
 CONF_DO_VAT_SOI = 0.2
+
+CONF_CHU = 0.75  # ký tự kém chắc nhất dưới mức này thì đánh dấu là chưa chắc
 
 
 @dataclass
@@ -55,7 +60,7 @@ def nam_tren(do_vat: VatThe, bien, conf: float) -> bool:
         do_vat.lop in DO_VAT
         and do_vat.conf >= conf
         and chua_tam(do_vat.hop, bien)
-        and dien_tich(bien) <= TI_LE_BIEN_DO_VAT * dien_tich(do_vat.hop)
+        and dien_tich(bien) <= TI_LE_DO_VAT * dien_tich(do_vat.hop)
     )
 
 
@@ -67,7 +72,7 @@ def xe_mang_bien(bien, vat_the: list[VatThe]) -> tuple[VatThe | None, str]:
         if v.lop in XE
         and v.conf >= CONF_XE
         and chua_tam(v.hop, bien, NOI_XE)
-        and dien_tich(bien) <= TI_LE_BIEN_XE * dien_tich(v.hop)
+        and dien_tich(bien) <= TI_LE_XE * dien_tich(v.hop)
     ]
     if not xe:
         return None, "khong nam tren xe"
@@ -79,10 +84,17 @@ def xe_mang_bien(bien, vat_the: list[VatThe]) -> tuple[VatThe | None, str]:
     return gan, ""
 
 
+def cat(anh: np.ndarray, hop) -> np.ndarray:
+    x1, y1, x2, y2 = hop
+    dx, dy = (x2 - x1) * LE, (y2 - y1) * LE
+    return anh[max(0, int(y1 - dy)) : int(y2 + dy) + 1, max(0, int(x1 - dx)) : int(x2 + dx) + 1]
+
+
 class NhanBien:
-    def __init__(self, model_bien, model_xe="yolo26m.pt", imgsz: int = 640, device: str | None = None):
+    def __init__(self, model_bien, model_xe="yolo26m.pt", imgsz: int = 640, device: str | None = None, model_doc=None):
         self.bien = YOLO(model_bien)
         self.xe = YOLO(model_xe)
+        self.doc = nap(model_doc, device) if model_doc else None
         self.imgsz, self.device = imgsz, device
 
     def _chay(self, model: YOLO, anh: np.ndarray, **kw) -> np.ndarray:
@@ -119,8 +131,15 @@ class NhanBien:
         kq = []
         for hop, conf in self.tim_bien(anh):
             xe, ly_do = self.xet(anh, hop, vat_the)
-            kq.append({"hop": hop, "conf": conf, "xe": xe, "ly_do": ly_do})
+            kq.append({"hop": hop, "conf": conf, "xe": xe, "ly_do": ly_do, "chu": "", "chac": False})
+        self.doc_chu(anh, [b for b in kq if b["xe"]])
         return vat_the, kq
+
+    def doc_chu(self, anh: np.ndarray, bien: list[dict]) -> None:
+        if self.doc is None or not bien:
+            return
+        for b, (chu, conf) in zip(bien, self.doc.doc([cat(anh, b["hop"]) for b in bien])):
+            b["chu"], b["chac"] = chu, conf >= CONF_CHU and dung_dang(chu)
 
 
 def ve(anh: np.ndarray, vat_the: list[VatThe], bien: list[dict]) -> np.ndarray:
@@ -138,7 +157,9 @@ def ve(anh: np.ndarray, vat_the: list[VatThe], bien: list[dict]) -> np.ndarray:
         if v.lop in XE and v.conf >= CONF_XE:
             khung(v.hop, (255, 128, 0), XE[v.lop])
     for b in bien:
-        khung(b["hop"], (0, 200, 0) if b["xe"] else (0, 0, 255), "bien so" if b["xe"] else b["ly_do"])
+        # OpenCV không vẽ được chữ Đ.
+        chu = b["chu"].replace("Đ", "D") + ("" if b["chac"] else "?") if b["chu"] else "bien so"
+        khung(b["hop"], (0, 200, 0) if b["xe"] else (0, 0, 255), chu if b["xe"] else b["ly_do"])
     return ra
 
 
@@ -146,6 +167,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("anh", type=Path, help="tệp ảnh hoặc thư mục ảnh")
     ap.add_argument("--model", type=Path, required=True, help="mô hình tìm biển đã train")
+    ap.add_argument("--model-doc", type=Path, help="mô hình đọc chữ đã train, bỏ trống thì không đọc")
     ap.add_argument("--model-xe", default="yolo26m.pt")
     ap.add_argument("--imgsz", type=int, default=640)
     ap.add_argument("--device", default=None)
@@ -153,7 +175,7 @@ def main() -> None:
     args = ap.parse_args()
 
     tep = sorted(p for p in args.anh.iterdir() if p.suffix.lower() in DUOI_ANH) if args.anh.is_dir() else [args.anh]
-    may = NhanBien(args.model, args.model_xe, args.imgsz, args.device)
+    may = NhanBien(args.model, args.model_xe, args.imgsz, args.device, args.model_doc)
     args.ra.mkdir(parents=True, exist_ok=True)
     dong = []
     for p in tep:
@@ -165,12 +187,12 @@ def main() -> None:
         cv2.imwrite(str(args.ra / f"{p.stem}.jpg"), ve(anh, vat_the, bien))
         so_xe = sum(v.lop in XE and v.conf >= CONF_XE for v in vat_the)
         nhan = [b for b in bien if b["xe"]]
-        print(f"{p.name}: {so_xe} xe, nhận {len(nhan)} biển, loại {len(bien) - len(nhan)}")
+        print(f"{p.name}: {so_xe} xe, nhận {len(nhan)} biển, loại {len(bien) - len(nhan)}", *(b["chu"] + ("" if b["chac"] else "?") for b in nhan if b["chu"]))
         for b in bien:
             x1, y1, x2, y2 = (round(v, 1) for v in b["hop"])
             loai = XE[b["xe"].lop] if b["xe"] else ""
-            dong.append([p.name, bool(b["xe"]), loai, b["ly_do"], round(b["conf"], 3), x1, y1, x2, y2])
-    cot = ["anh", "nhan", "loai_xe", "ly_do_loai", "conf", "x1", "y1", "x2", "y2"]
+            dong.append([p.name, bool(b["xe"]), b["chu"], b["chac"], loai, b["ly_do"], round(b["conf"], 3), x1, y1, x2, y2])
+    cot = ["anh", "nhan", "chu", "chac", "loai_xe", "ly_do_loai", "conf", "x1", "y1", "x2", "y2"]
     pd.DataFrame(dong, columns=cot).to_csv(args.ra / "bien.csv", index=False)
     print(f"Đã ghi {args.ra}")
 

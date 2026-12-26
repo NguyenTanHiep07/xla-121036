@@ -24,6 +24,8 @@ import numpy as np
 import pandas as pd
 from PIL import Image, ImageOps
 
+from tim_nguon import tim_nguon
+
 BO_KAGGLE = "tanhphp/vietnamese-license-plates"
 DUOI_ANH = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 TAP = ("train", "val", "test")
@@ -321,18 +323,6 @@ def ve_mau(ds: list[Anh], tep: Path, so_anh: int = 24, seed: int = 0) -> None:
     plt.close(hinh)
 
 
-def tim_nguon(nguon: str | None) -> Path:
-    if nguon:
-        p = Path(nguon)
-        if not p.is_dir():
-            raise FileNotFoundError(f"Không có thư mục {p}")
-        return p
-    # Trên Kaggle, kagglehub gắn thẳng bộ ảnh vào notebook, không tải lại.
-    import kagglehub
-
-    return Path(kagglehub.dataset_download(BO_KAGGLE))
-
-
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--nguon", help=f"thư mục bộ ảnh, bỏ trống thì lấy {BO_KAGGLE} qua kagglehub")
@@ -342,7 +332,7 @@ def main() -> None:
     ap.add_argument("--chep", action="store_true", help="chép ảnh thay vì tạo liên kết (dùng trên Windows)")
     args = ap.parse_args()
 
-    nguon = tim_nguon(args.nguon)
+    nguon = tim_nguon(args.nguon, BO_KAGGLE)
     tat_ca = doc_bo_anh(nguon)
     dung = [a for a in tat_ca if a.dung_duoc]
     if not dung:

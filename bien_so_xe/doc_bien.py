@@ -1,0 +1,109 @@
+"""Mô hình đọc ký tự trên ảnh biển số đã cắt, dùng chung cho biển một dòng và hai dòng."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import cv2
+import numpy as np
+import torch
+from torch import nn
+
+KY_TU = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZĐ"
+TRONG = len(KY_TU)  # ô không có ký tự
+SO_O = 10  # biển dài nhất như 60MĐ2 50102 có 10 ký tự
+CAO, RONG = 96, 160
+LE = 0.06  # lúc train biển luôn có chút viền quanh, nên khi đọc cũng phải chừa
+
+# Dân sự (30F 11292, 59N1 47102), quân đội (KP 4787), nước ngoài (80 123NG).
+DANG_BIEN = re.compile(r"[1-9]\d[A-ZĐ]{1,2}\d?\d{4,5}|[A-Z]{2}\d{4}|[1-9]\d{4}[A-Z]{1,2}\d?")
+
+
+def chuan_hoa(chu: str) -> str:
+    return "".join(c for c in chu.upper() if c in KY_TU)
+
+
+def ma_hoa(chu: str) -> list[int]:
+    ma = [KY_TU.index(c) for c in chuan_hoa(chu)]
+    if not 0 < len(ma) <= SO_O:
+        raise ValueError(f"Nhãn {chu!r} có {len(ma)} ký tự, cần 1 đến {SO_O}.")
+    return ma + [TRONG] * (SO_O - len(ma))
+
+
+def giai_ma(ma) -> str:
+    return "".join(KY_TU[i] for i in ma if i != TRONG)
+
+
+def dung_dang(chu: str) -> bool:
+    return DANG_BIEN.fullmatch(chu) is not None
+
+
+def them_le(anh: np.ndarray) -> np.ndarray:
+    """Dùng cho ảnh đã cắt sát mép biển, không còn ảnh gốc để lấy dư."""
+    dy, dx = round(anh.shape[0] * LE), round(anh.shape[1] * LE)
+    return cv2.copyMakeBorder(anh, dy, dy, dx, dx, cv2.BORDER_REPLICATE)
+
+
+def ve_co_chuan(anh: np.ndarray) -> np.ndarray:
+    """Đưa về ảnh xám 96x160, không giữ tỉ lệ. Cao 96 để biển hai dòng chụp xiên vẫn đủ nét."""
+    if anh.ndim == 3:
+        anh = cv2.cvtColor(anh, cv2.COLOR_BGR2GRAY)
+    cach = cv2.INTER_AREA if anh.shape[1] > RONG else cv2.INTER_LINEAR
+    return cv2.resize(anh, (RONG, CAO), interpolation=cach)
+
+
+def thanh_tensor(ds: list[np.ndarray]) -> torch.Tensor:
+    """Chuẩn hóa từng ảnh để bớt phụ thuộc sáng tối và màu nền biển."""
+    x = torch.from_numpy(np.stack(ds)).float().unsqueeze(1)
+    tb = x.mean(dim=(2, 3), keepdim=True)
+    do_lech = x.std(dim=(2, 3), keepdim=True)
+    return (x - tb) / (do_lech + 5)
+
+
+class DocBien(nn.Module):
+    """CNN lấy đặc trưng, rồi mỗi ô ký tự tự tìm chỗ cần nhìn trên biển (attention).
+
+    Không cần tách dòng: vị trí trên lưới đặc trưng cho biết ký tự ở dòng nào.
+    """
+
+    def __init__(self, kenh: int = 128):
+        super().__init__()
+
+        def khoi(vao: int, ra: int, buoc) -> nn.Sequential:
+            return nn.Sequential(
+                nn.Conv2d(vao, ra, 3, buoc, 1, bias=False), nn.BatchNorm2d(ra), nn.ReLU(inplace=True),
+                nn.Conv2d(ra, ra, 3, 1, 1, bias=False), nn.BatchNorm2d(ra), nn.ReLU(inplace=True),
+            )
+
+        self.cnn = nn.Sequential(khoi(1, 24, 2), khoi(24, 48, 2), khoi(48, 96, 2), khoi(96, kenh, 1))
+        self.vi_tri = nn.Parameter(torch.randn(1, CAO // 8 * RONG // 8, kenh) * 0.02)
+        self.tron = nn.TransformerEncoderLayer(kenh, 4, kenh * 2, 0.1, batch_first=True, norm_first=True)
+        self.o_chu = nn.Parameter(torch.randn(1, SO_O, kenh) * 0.02)
+        self.nhin = nn.TransformerDecoderLayer(kenh, 4, kenh * 2, 0.1, batch_first=True, norm_first=True)
+        self.ra = nn.Sequential(nn.LayerNorm(kenh), nn.Linear(kenh, len(KY_TU) + 1))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        dt = self.cnn(x).flatten(2).transpose(1, 2) + self.vi_tri
+        dt = self.tron(dt)
+        return self.ra(self.nhin(self.o_chu.expand(len(x), -1, -1), dt))
+
+    @torch.no_grad()
+    def doc(self, ds: list[np.ndarray]) -> list[tuple[str, float]]:
+        """Đọc các ảnh biển có viền (BGR hoặc xám), trả về chuỗi và độ tin cậy của ký tự kém chắc nhất."""
+        if not ds:
+            return []
+        self.eval()
+        x = thanh_tensor([ve_co_chuan(a) for a in ds]).to(self.vi_tri.device)
+        diem, ma = self(x).softmax(-1).max(-1)
+        return [(giai_ma(m), float(d.min())) for m, d in zip(ma.tolist(), diem.cpu())]
+
+
+def nap(tep: Path | str, device: str | None = None) -> DocBien:
+    if device is None:
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+    elif device.isdigit():  # ultralytics viết GPU là "0", torch cần "cuda:0"
+        device = f"cuda:{device}"
+    model = DocBien()
+    model.load_state_dict(torch.load(tep, map_location="cpu", weights_only=True))
+    return model.to(device).eval()
