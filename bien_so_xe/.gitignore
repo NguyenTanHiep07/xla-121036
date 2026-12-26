@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Dữ liệu và kết quả train để trên Kaggle
+du_lieu/
+ket_qua/
+runs/
+*.pt
+*.onnx

@@ -1,0 +1,6 @@
+ultralytics==8.4.257
+kagglehub>=0.3
+numpy
+pandas
+matplotlib
+Pillow
