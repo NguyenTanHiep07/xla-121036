@@ -24,6 +24,7 @@ from du_lieu import doc_anh
 from tim_nguon import tim_nguon
 
 CONF_KHO = 0.7
+CONF_NHAN_SAI = 0.93  # đọc chắc cỡ này mà vẫn khác nhãn thì gần như luôn là nhãn sai
 BO_KAGGLE = "topkek69/vietnamese-license-plate-ocr"
 BO_VNLP = "saimonv/iot-parking-plates"
 SO_VAL_VNLP = 1000
@@ -308,12 +309,16 @@ def main() -> None:
     train, val = BoBien(phan["train"], True), BoBien(phan["val"], False)
     val_kho = ban_kho(val)
     trong_so = tan_suat(phan["train"]["chu"], phan["train"]["that"].to_numpy())
-    if args.tu:  # biển thật mà mô hình cũ còn đọc sai hoặc chưa chắc thì cho gặp gấp ba
+    if args.tu:  # biển thật mà mô hình cũ còn đọc sai hoặc chưa chắc thì cho gặp gấp ba, biển nghi sai nhãn thì bỏ
         doc = nap(args.tu, args.device).doc([them_le(a) for a, t in zip(train.anh, phan["train"]["that"]) if t])
         that = np.flatnonzero(phan["train"]["that"])
         kho = [i for i, (chu, conf) in zip(that, doc) if chu != train.chu[i] or conf < CONF_KHO]
         trong_so[kho] *= 3
-        print(f"{len(kho)}/{len(that)} biển thật còn khó", flush=True)
+        nghi = [(i, chu, conf) for i, (chu, conf) in zip(that, doc) if chu != train.chu[i] and conf >= CONF_NHAN_SAI]
+        trong_so[[i for i, _, _ in nghi]] = 0
+        ds = [(phan["train"]["Name"].iloc[i], train.chu[i], chu, round(conf, 3)) for i, chu, conf in nghi]
+        pd.DataFrame(ds, columns=["Name", "nhan", "doc", "conf"]).to_csv(args.ra / "nghi_sai_nhan.csv", index=False)
+        print(f"{len(kho)}/{len(that)} biển thật còn khó, trong đó bỏ {len(nghi)} biển nghi sai nhãn", flush=True)
     lay = WeightedRandomSampler(torch.from_numpy(trong_so), len(train))
     tai = DataLoader(train, args.batch, sampler=lay, num_workers=args.workers, collate_fn=gop,
                      drop_last=True, persistent_workers=args.workers > 0)
