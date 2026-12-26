@@ -186,6 +186,7 @@ python nhan_bien_video.py rtsp://... --huong vao --model ... --model-doc ... --m
 python nhan_bien_video.py rtsp://... --huong ra --model ... --model-doc ... --model-nen ...
 ```
 
+- Hai cổng chạy trên cùng một máy không có GPU thì chia số nhân CPU cho mỗi bên, ví dụ máy 4 nhân thì thêm `--luong 2`. Thử trên máy 4 nhân: có `--luong 2` mỗi khung mất 0,48 giây, không có thì hơn 1 giây.
 - Xe đọc chắc thì ghi vào `ket_qua/so_xe/so_xe.db` ngay, kèm ảnh toàn cảnh và ảnh biển. Xe đọc chưa chắc thì đợi xe đi khỏi rồi ghi, đánh dấu cần xem lại.
 - Lượt vào và lượt ra ghép theo biển số. Nếu một trong hai lần đọc chưa chắc thì cho lệch một ký tự, miễn là chỉ có một xe như vậy trong bãi, và có ghi chú để người trực xem lại.
 - Camera nhìn thấy cả xe đang đậu thì thêm `--vung 0.2,0.3,0.9,1` (trái, trên, phải, dưới, tính theo tỉ lệ khung hình) để chỉ ghi xe trong vùng cổng.

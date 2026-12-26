@@ -20,6 +20,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import pandas as pd
+from ultralytics.utils import torch_utils
 
 from doc_bien import dung_dang, khoang_cach
 from nhan_bien import CONF_CHU, XE, XE_DAP, NhanBien, VatThe, cat, chua_tam, dien_tich, ten_loai, ve
@@ -396,11 +397,14 @@ def main() -> None:
     ap.add_argument("--giu-ngay", type=int, default=0, help="với camera, xóa ảnh trong sổ cũ hơn số ngày này, 0 là giữ hết")
     ap.add_argument("--imgsz", type=int, default=640)
     ap.add_argument("--device", default=None)
+    ap.add_argument("--luong", type=int, help="số luồng CPU được dùng. Chạy hai cổng trên máy 4 nhân thì đặt 2 cho mỗi cổng, không thì giành nhau rất chậm")
     ap.add_argument("--ra", type=Path, default=Path("ket_qua/video"), help="với tệp video, nơi ghi kết quả")
     args = ap.parse_args()
-    if args.buoc < 1 or args.giu_ngay < 0:
-        raise SystemExit("--buoc phải từ 1 trở lên, --giu-ngay không được âm.")
+    if args.buoc < 1 or args.giu_ngay < 0 or (args.luong is not None and args.luong < 1):
+        raise SystemExit("--buoc và --luong phải từ 1 trở lên, --giu-ngay không được âm.")
 
+    if args.luong:
+        torch_utils.NUM_THREADS = args.luong  # Ultralytics tự đặt lại số luồng của torch theo biến này
     may = NhanBien(args.model, args.model_xe, args.imgsz, args.device, args.model_doc, args.model_nen)
     if Path(args.video).is_file():
         chay_tep(may, Path(args.video), args.buoc, args.ra)
