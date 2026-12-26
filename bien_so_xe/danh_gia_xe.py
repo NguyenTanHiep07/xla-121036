@@ -42,7 +42,7 @@ def main() -> None:
         # Chạy cả hai mô hình trên mọi ảnh để so được có và không có bước tìm xe.
         vat_the = may.tim_vat_the(anh)
         bien = sorted(may.tim_bien(anh), key=lambda b: -b[1])
-        kq = [dict(zip(("xe", "ly_do"), may.xet(anh, h, vat_the)), hop=h, conf=c) for h, c in bien]
+        kq = [dict(zip(("xe", "ly_do"), may.xet(anh, h, vat_the)), hop=h, conf=c, chu="", chac=False) for h, c in bien]
         nhan = [b for b in kq if b["xe"]]
         return {
             "bien": len(that),
