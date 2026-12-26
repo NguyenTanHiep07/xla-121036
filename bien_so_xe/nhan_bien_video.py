@@ -24,6 +24,8 @@ SO_LAN_MIN = 2  # biển chỉ hiện ở một khung thì dễ là báo nhầm
 KHAC_CHU = 3  # hai lần đọc đều chắc mà khác từ 3 ký tự thì là hai xe khác nhau
 GIAY_MAT = 1.0  # quá lâu không thấy lại thì coi là biển khác
 GIAY_CHAM = 5.0  # nếu chỉ vì máy xử lý chậm (biển vẫn có ở khung liền trước) thì chờ lâu hơn
+GIAY_NOI = 10  # chờ camera trả lời lúc nối
+GIAY_CHO = 4  # camera treo, không gửi hình mà cũng không ngắt. OpenCV thử đọc ba lần nên thực tế chờ khoảng 12 giây
 GIAY_GOP = 30.0  # cùng biển số nhưng cách nhau lâu hơn thì là lượt khác, như xe vào rồi ra
 
 
@@ -112,6 +114,14 @@ class TheoDoi:
         return pd.DataFrame(luot, columns=["chu", "chac", "so_lan", "tu_giay", "den_giay"]).round(2)
 
 
+def mo_nguon(nguon: int | str) -> cv2.VideoCapture:
+    if isinstance(nguon, str) and "://" in nguon:
+        # Mặc định OpenCV chờ tới 30 giây.
+        cho = [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, GIAY_NOI * 1000, cv2.CAP_PROP_READ_TIMEOUT_MSEC, GIAY_CHO * 1000]
+        return cv2.VideoCapture(nguon, cv2.CAP_FFMPEG, cho)
+    return cv2.VideoCapture(nguon)
+
+
 class Camera:
     """Luôn đưa khung mới nhất. Máy xử lý chậm hơn camera thì bỏ khung cũ, không để hình bị trễ dần."""
 
@@ -122,13 +132,20 @@ class Camera:
         threading.Thread(target=self._doc, daemon=True).start()
 
     def _doc(self) -> None:
+        mat = False
         while True:
             co, anh = self.vao.read()
             if not co:
-                print("Mất tín hiệu camera, đang nối lại...", flush=True)
+                if not mat:
+                    print("Mất tín hiệu camera, đang nối lại...", flush=True)
+                mat = True
+                self.vao.release()
                 time.sleep(3)
-                self.vao.open(self.nguon)
+                self.vao = mo_nguon(self.nguon)
                 continue
+            if mat:
+                print("Đã nối lại camera.", flush=True)
+                mat = False
             with self.khoa:
                 self.anh = anh
                 self.khoa.notify()
@@ -172,7 +189,7 @@ def main() -> None:
     la_tep = Path(args.video).is_file()
     ten = Path(args.video).stem if la_tep else time.strftime("camera_%Y%m%d_%H%M%S")
     nguon = int(args.video) if not la_tep and args.video.isdigit() else args.video
-    vao = cv2.VideoCapture(nguon)
+    vao = mo_nguon(nguon)
     if not vao.isOpened():
         raise SystemExit(f"Không mở được {args.video}")
     fps = vao.get(cv2.CAP_PROP_FPS) or 25.0
@@ -182,6 +199,7 @@ def main() -> None:
     tep_ra, tep_bien = args.ra / f"{ten}_kq.mp4", args.ra / f"{ten}_bien.csv"
     ra = None
     so_khung = 0
+    bao_luc: dict[str, float] = {}
     try:
         for giay, anh in khung_tu_tep(vao, fps, args.buoc) if la_tep else Camera(nguon, vao).cac_khung():
             so_khung += 1
@@ -191,7 +209,10 @@ def main() -> None:
                 b["chu"], b["chac"] = vet.chu, vet.chac
                 if vet.chac and vet.so_lan >= SO_LAN_MIN and not vet.da_bao:
                     vet.da_bao = True
-                    print(f"{giay:8.1f}s  {vet.chu}", flush=True)
+                    # Vết bị đứt rồi nối lại thì vẫn là lượt xe đó, không báo lần nữa.
+                    if giay - bao_luc.get(vet.chu, -GIAY_GOP - 1) > GIAY_GOP:
+                        print(f"{giay:8.1f}s  {vet.chu}", flush=True)
+                    bao_luc[vet.chu] = giay
                     theo_doi.ket_qua().to_csv(tep_bien, index=False, encoding="utf-8-sig")
             if la_tep:  # camera chạy cả ngày thì chỉ ghi bảng, không ghi hình
                 hinh = ve(anh, vat_the, bien)

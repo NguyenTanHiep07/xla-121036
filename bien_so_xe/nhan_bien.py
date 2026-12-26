@@ -30,6 +30,7 @@ CONF_XE_YEU = 0.05  # khung xe yếu cỡ này chỉ được tính khi nền qu
 CONF_NEN_CHAC = 0.9
 # Camera cổng bãi xe chụp gần, xe tràn khung hình nên cỡ 640 hay bỏ sót. Nhìn lại ở cỡ nhỏ thì ra.
 CO_XE_GAN = (320, 192)
+CO_XE_VOT = (256, 128)  # chỉ dùng khi các cỡ trên không thấy xe nào
 CONF_DO_VAT = 0.15
 CONF_BIEN = 0.25
 NOI_XE = 0.05  # nới khung xe mỗi phía 5% vì biển hay nằm sát mép
@@ -41,6 +42,7 @@ CONF_DO_VAT_SOI = 0.2
 
 VUNG_NEN = 4  # ô nền quanh biển, rộng gấp mấy lần cạnh dài của biển
 CO_NEN = 128
+LE_GAN = 20
 CONF_NEN = 0.4  # xác suất nền là xe thấp hơn mức này thì loại
 
 CONF_CHU = 0.7  # ký tự kém chắc nhất dưới mức này thì đánh dấu là chưa chắc
@@ -144,8 +146,9 @@ class NhanBien:
 
     def tim_vat_the(self, anh: np.ndarray) -> list[VatThe]:
         hop = self._chay(self.xe, anh, imgsz=640, conf=CONF_XE_YEU, classes=[*XE, *DO_VAT])
-        gan = [self._chay(self.xe, anh, imgsz=co, conf=CONF_XE_YEU, classes=[*XE]) for co in CO_XE_GAN]
-        hop = np.concatenate([hop, *gan])
+        for co in (*CO_XE_GAN, *CO_XE_VOT):
+            if co in CO_XE_GAN or not np.isin(hop[:, 5], [*XE]).any():
+                hop = np.concatenate([hop, self._chay(self.xe, anh, imgsz=co, conf=CONF_XE_YEU, classes=[*XE])])
         ds = [(tuple(map(float, h[:4])), float(h[4]), int(h[5])) for h in hop]
         # Một chiếc bán tải hay bị khoanh hai lần, vừa là ô tô vừa là xe tải.
         ds = bo_trung([d for d in ds if d[2] in XE], 0.6) + [d for d in ds if d[2] in DO_VAT]
@@ -176,8 +179,12 @@ class NhanBien:
         return xe, ""
 
     def nen_la_xe(self, anh: np.ndarray, bien) -> float:
-        kq = self.nen.predict(cat_nen(anh, bien), imgsz=CO_NEN, device=self.device, verbose=False)[0]
-        return float(kq.probs.data[next(i for i, ten in kq.names.items() if ten == "xe")])
+        """Xác suất biển gắn trên xe, trung bình ba cách nhìn: để nguyên, lật ngang, nhìn gần hơn."""
+        o = cat_nen(anh, bien)
+        gan = cv2.resize(o[LE_GAN:-LE_GAN, LE_GAN:-LE_GAN], (CO_NEN, CO_NEN))
+        kq = self.nen.predict([o, o[:, ::-1].copy(), gan], imgsz=CO_NEN, device=self.device, verbose=False)
+        lop = next(i for i, ten in kq[0].names.items() if ten == "xe")
+        return float(np.mean([float(k.probs.data[lop]) for k in kq]))
 
     def __call__(self, anh: np.ndarray) -> tuple[list[VatThe], list[dict]]:
         vat_the = self.tim_vat_the(anh)

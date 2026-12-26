@@ -65,17 +65,34 @@ def doc_them(tep: Path, cam: set[str]) -> pd.DataFrame:
     return b[b["chu"].str.len().between(6, SO_O) & ~b["chu"].isin(cam)]
 
 
+def loa_den(anh: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Đèn pha hoặc đèn hậu hắt vào làm trắng xóa một phần biển, có khi mất hẳn vài ký tự."""
+    cao, rong = anh.shape
+    y, x = np.mgrid[0:cao, 0:rong].astype(np.float32)
+    for _ in range(rng.integers(1, 4)):
+        tx, ty = rng.uniform(-0.1, 1.1) * rong, rng.uniform(-0.1, 1.1) * cao
+        t = rng.uniform(0, np.pi)
+        u, v = (x - tx) * np.cos(t) + (y - ty) * np.sin(t), (y - ty) * np.cos(t) - (x - tx) * np.sin(t)
+        r = cao * rng.uniform(0.08, 0.45)
+        xa = (u / (r * rng.uniform(1, 3))) ** 2 + (v / r) ** 2
+        anh = anh + rng.uniform(60, 280) * np.exp(-(xa ** rng.uniform(0.6, 1.5))) + rng.uniform(0, 60) * np.exp(-xa / 12)
+    return np.clip(anh, 0, 255)
+
+
 def bien_doi(anh: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-    """Giả lập biển chụp nghiêng, cắt lệch, mờ, nhỏ, thiếu sáng."""
+    """Giả lập biển chụp nghiêng, cắt lệch, mờ, nhỏ, thiếu sáng, lóa đèn."""
     h, w = anh.shape[:2]
     # Xoay và làm xiên bốn góc, rồi cắt theo khung chữ nhật bao ngoài như mô hình tìm biển vẫn làm.
     vuong = w < 2 * h  # biển xe máy hay bị chụp nghiêng và xiên hơn biển dài
     t = np.deg2rad(np.clip(rng.normal(0, 12 if vuong else 6), -35, 35))
     xien = rng.normal(0, 0.25 if vuong else 0.12)
-    if vuong and rng.random() < 0.5:  # đứng lệch hẳn sang bên thì biển hẹp lại
-        anh = cv2.resize(anh, (max(12, int(w * rng.uniform(0.5, 1))), h), interpolation=cv2.INTER_AREA)
+    if rng.random() < (0.5 if vuong else 0.3):  # đứng lệch hẳn sang bên thì biển hẹp lại
+        anh = cv2.resize(anh, (max(12, int(w * rng.uniform(0.4, 1))), h), interpolation=cv2.INTER_AREA)
         w = anh.shape[1]
     goc = np.array([[0, 0], [w, 0], [w, h], [0, h]], float) + rng.uniform(-0.05, 0.05, (4, 2)) * [w, h]
+    if rng.random() < 0.3:  # cạnh ở xa máy ảnh ngắn hơn cạnh ở gần
+        co_lai = rng.uniform(0, 0.12) * h
+        goc[[0, 3] if rng.random() < 0.5 else [1, 2], 1] += [co_lai, -co_lai]
     goc = goc @ np.array([[1, xien], [0, 1]]) @ np.array([[np.cos(t), np.sin(t)], [-np.sin(t), np.cos(t)]])
     nho, lon = goc.min(axis=0), goc.max(axis=0)
     # Âm là cắt hụt, dương là lấy dư.
@@ -88,9 +105,13 @@ def bien_doi(anh: np.ndarray, rng: np.random.Generator) -> np.ndarray:
     vien = cv2.BORDER_REPLICATE if rng.random() < 0.5 else cv2.BORDER_CONSTANT
     anh = cv2.warpPerspective(anh, m, co.tolist(), borderMode=vien, borderValue=int(rng.integers(0, 256)))
     if rng.random() < 0.4:
-        cao = int(rng.integers(16, 48))
+        cao = int(rng.integers(13, 48))
         if cao < co[1]:
             anh = cv2.resize(anh, (max(12, int(co[0] * cao / co[1])), cao), interpolation=cv2.INTER_AREA)
+    if rng.random() < 0.25:  # lóa trước khi thu nhỏ và nén, như lúc máy ảnh chụp
+        anh = loa_den(anh.astype(np.float32), rng).astype(np.uint8)
+    if rng.random() < 0.3:
+        anh = cv2.imdecode(cv2.imencode(".jpg", anh, [cv2.IMWRITE_JPEG_QUALITY, int(rng.integers(25, 85))])[1], 0)
     anh = ve_co_chuan(anh).astype(np.float32)
     if rng.random() < 0.3:
         n = int(rng.integers(2, 5)) * 2 - 1
@@ -216,13 +237,27 @@ def gop(ds):
     return thanh_tensor([a for a, _ in ds]), torch.stack([m for _, m in ds])
 
 
+def ban_kho(bo: BoBien, so_ban: int = 3) -> list:
+    """Val chụp thật đa số dễ đọc. Thêm các bản xiên, lóa, mờ (luôn giống nhau giữa các epoch) để biết mô hình có khá lên ở biển khó."""
+    rng = np.random.default_rng(0)
+    return [(ve_co_chuan(bien_doi(a, rng)), torch.tensor(ma_hoa(c))) for _ in range(so_ban) for a, c in zip(bo.anh, bo.chu)]
+
+
 @torch.no_grad()
-def dung_ca_bien(model: DocBien, bo: BoBien, device: str) -> float:
+def dung_ca_bien(model: DocBien, bo, device: str) -> float:
     model.eval()
     dung = 0
     for x, y in DataLoader(bo, 256, collate_fn=gop):
         dung += int((model(x.to(device)).argmax(-1).cpu() == y).all(1).sum())
     return dung / len(bo)
+
+
+def trung_binh(ds: list[dict], trong_so: list[float]) -> dict:
+    return {k: sum(w * d[k] for w, d in zip(trong_so, ds)) if v.is_floating_point() else v for k, v in ds[0].items()}
+
+
+def chep(model: DocBien) -> dict:
+    return {k: v.clone() for k, v in model.state_dict().items()}
 
 
 def main() -> None:
@@ -249,6 +284,7 @@ def main() -> None:
 
     phan = {t: b[b["tap"] == t] for t in ("train", "val")}
     train, val = BoBien(phan["train"], True), BoBien(phan["val"], False)
+    val_kho = ban_kho(val)
     trong_so = tan_suat(phan["train"]["chu"], phan["train"]["that"].to_numpy())
     if args.tu:  # biển thật mà mô hình cũ còn đọc sai hoặc chưa chắc thì cho gặp gấp ba
         doc = nap(args.tu, args.device).doc([them_le(a) for a, t in zip(train.anh, phan["train"]["that"]) if t])
@@ -261,16 +297,26 @@ def main() -> None:
                      drop_last=True, persistent_workers=args.workers > 0)
 
     model = (nap(args.tu, args.device) if args.tu else DocBien()).to(args.device)
+    model.tron.self_attn.dropout = 0  # bỏ ngẫu nhiên trên bảng attention 240x240 tốn quá nửa thời gian train bằng CPU
     lr = 1e-3 if args.tu else 2e-3
     toi_uu = torch.optim.AdamW(model.parameters(), lr, weight_decay=0.01)
     lich = torch.optim.lr_scheduler.OneCycleLR(toi_uu, lr, total_steps=args.epochs * len(tai), pct_start=0.15)
     mat_mat = nn.CrossEntropyLoss(label_smoothing=0.05)
-    tot_nhat, nhat_ky = -1.0, []
+    tot_nhat, nhat_ky, cuoi = -1.0, [], []
+
+    def cham(ten: str) -> list[float]:
+        """Đo trên val và val khó, hơn hẳn hoặc bằng bản tốt nhất thì lưu lại."""
+        nonlocal tot_nhat
+        diem = [dung_ca_bien(model, v, args.device) for v in (val, val_kho)]
+        print(f"{ten}  val đúng cả biển {100 * diem[0]:.1f}%, val khó {100 * diem[1]:.1f}%", flush=True)
+        if sum(diem) >= tot_nhat:
+            tot_nhat = sum(diem)
+            torch.save(model.state_dict(), args.ra / "doc_bien.pt")
+        return diem
+
     if args.tu:  # train thêm mà không hơn thì vẫn giữ mô hình cũ
-        cu = {k: v.clone() for k, v in model.state_dict().items()}
-        tot_nhat = dung_ca_bien(model, val, args.device)
-        torch.save(model.state_dict(), args.ra / "doc_bien.pt")
-        print(f"trước khi train thêm: val đúng cả biển {100 * tot_nhat:.1f}%")
+        cu = chep(model)
+        cham("trước khi train thêm:")
     for ep in range(1, args.epochs + 1):
         model.train()
         tong = 0.0
@@ -283,25 +329,19 @@ def main() -> None:
             toi_uu.step()
             lich.step()
             tong += loss.item()
-        diem = dung_ca_bien(model, val, args.device)
-        nhat_ky.append({"epoch": ep, "loss": tong / len(tai), "val_dung_ca_bien": diem})
+        diem = cham(f"epoch {ep:3d}  loss {tong / len(tai):.3f}")
+        nhat_ky.append({"epoch": ep, "loss": tong / len(tai), "val_dung_ca_bien": diem[0], "val_kho": diem[1]})
         pd.DataFrame(nhat_ky).to_csv(args.ra / "nhat_ky.csv", index=False)
-        if diem >= tot_nhat:
-            tot_nhat = diem
-            torch.save(model.state_dict(), args.ra / "doc_bien.pt")
-        print(f"epoch {ep:3d}  loss {tong / len(tai):.3f}  val đúng cả biển {100 * diem:.1f}%", flush=True)
+        cuoi = [*cuoi[-2:], chep(model)]
 
+    # Lấy trung bình trọng số của ba epoch cuối thường ổn định hơn từng epoch.
+    moi = trung_binh(cuoi, [1 / len(cuoi)] * len(cuoi))
+    model.load_state_dict(moi)
+    cham("trung bình ba epoch cuối:")
+    if args.tu:  # pha với mô hình cũ: học thêm biển mới mà không quên biển cũ
+        model.load_state_dict(trung_binh([moi, cu], [0.7, 0.3]))
+        cham("pha 0.7 mới + 0.3 cũ:")
     model = nap(args.ra / "doc_bien.pt", args.device)
-    if args.tu:
-        # Pha trọng số với mô hình cũ: học thêm biển mới mà không quên biển cũ.
-        moi = {k: v.clone() for k, v in model.state_dict().items()}
-        model.load_state_dict({k: v * 0.7 + cu[k] * 0.3 if v.is_floating_point() else v for k, v in moi.items()})
-        diem = dung_ca_bien(model, val, args.device)
-        print(f"pha 0.7 mới + 0.3 cũ: val đúng cả biển {100 * diem:.1f}%")
-        if diem >= tot_nhat:
-            torch.save(model.state_dict(), args.ra / "doc_bien.pt")
-        else:
-            model.load_state_dict(moi)
 
     test = b[b["tap"] == "test"].copy()
     doc = model.doc([them_le(doc_anh(t)) for t in test["tep"]])

@@ -146,3 +146,12 @@ def test_tan_suat_lay_mau():
     assert isinstance(w, np.ndarray)
     assert w[that].sum() == pytest.approx(0.5 * w.sum())
     assert w[95] == pytest.approx(3 * w[0])
+
+
+def test_loa_den_lam_sang_len_va_khong_doi_co():
+    rng = np.random.default_rng(0)
+    anh = np.full((60, 90), 80, np.float32)
+    for _ in range(20):
+        ra = td.loa_den(anh, rng)
+        assert ra.shape == anh.shape and (ra >= anh - 1e-3).all() and ra.max() <= 255
+    assert (anh == 80).all()
