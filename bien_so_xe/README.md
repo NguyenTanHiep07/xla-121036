@@ -133,6 +133,12 @@ python gan_nhan_them.py --model-doc ket_qua/doc_bien/doc_bien.pt
 python train_doc.py --them ket_qua/nhan_them/nhan.csv --tu ket_qua/doc_bien/doc_bien.pt --epochs 30
 ```
 
+Lượt sau cùng thêm bộ [iot-parking-plates](https://www.kaggle.com/datasets/saimonv/iot-parking-plates), trong đó phần lớn là bộ VNLP: hơn 37 nghìn biển đã cắt kèm chữ, chụp ở trạm đăng kiểm và bãi xe. Biển số nào có trong val hoặc test thì bỏ khỏi train. Người đăng ghi chỉ dùng cho học tập.
+
+```bash
+python train_doc.py --vnlp --them ket_qua/nhan_them/nhan.csv --tu ket_qua/doc_bien/doc_bien.pt --epochs 20
+```
+
 Khi đọc, mỗi biển được đọc năm lần (để nguyên, cắt vào, nới ra, xoay hai phía) rồi lấy trung bình.
 
 Số biển đọc đúng trọn vẹn:
