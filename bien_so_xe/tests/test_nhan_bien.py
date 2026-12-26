@@ -1,4 +1,5 @@
 import io
+import random
 import sys
 from pathlib import Path
 
@@ -9,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import nhan_bien as nb
 import tao_anh_ngoai_xe as tao
+import train_nen as tn
 from du_lieu import doc_anh, ghi_anh
 
 O_TO = nb.VatThe(2, 0.9, (100, 100, 500, 400))
@@ -127,3 +129,36 @@ def test_xe_mo_nhat_phai_co_nen_giong_xe(monkeypatch):
         assert may.xet(anh, BIEN, [])[0] is None
     may.nen = None
     assert may.xet(anh, BIEN, [yeu])[0] is None
+
+
+def test_dan_bia_chi_doi_quanh_bien():
+    rng = random.Random(0)
+    anh, nguon = np.zeros((200, 300, 3), np.uint8), np.full((120, 160, 3), 200, np.uint8)
+    for _ in range(50):
+        x, y = rng.uniform(20, 280), rng.uniform(20, 180)
+        bien = (x - 15, y - 10, x + 15, y + 10)
+        ra = tn.dan_bia(anh, bien, nguon, rng)
+        ys, xs = np.nonzero(ra[..., 0])
+        assert ra.shape == anh.shape and not anh.any()
+        assert ra[int(y), int(x), 0] == 200
+        # Chỉ che một vùng quanh biển, không phủ hết xe.
+        assert np.ptp(xs) <= 30 * 5.2 and np.ptp(ys) <= 30 * 5.2
+
+
+def test_bien_tren_xe_dap_chi_nhan_khi_nen_rat_giong_xe(monkeypatch):
+    may = object.__new__(nb.NhanBien)
+    monkeypatch.setattr(may, "xe", None, raising=False)
+    monkeypatch.setattr(may, "nen", object(), raising=False)
+    monkeypatch.setattr(may, "_chay", lambda *a, **k: [], raising=False)
+    xe_dap = nb.VatThe(1, 0.9, O_TO.hop)
+    anh = np.zeros((480, 640, 3), np.uint8)
+    for diem, nhan in ((0.95, True), (0.6, False)):
+        monkeypatch.setattr(may, "nen_la_xe", lambda *a, d=diem: d, raising=False)
+        assert (may.xet(anh, BIEN, [xe_dap])[0] is xe_dap) == nhan
+
+
+def test_ten_loai_xe():
+    xe_dap, xe_may = nb.VatThe(1, 0.9, O_TO.hop), nb.VatThe(3, 0.9, O_TO.hop)
+    assert nb.ten_loai(xe_dap) == "xe dap"
+    assert nb.ten_loai(xe_dap, {"chu": "59X123456"}) == "xe may"
+    assert nb.ten_loai(xe_may, {"chu": "29MĐ112345"}) == "xe may dien"

@@ -1,6 +1,6 @@
 # Nhận diện biển số xe
 
-Phần này độc lập với các bài tập và đồ án OCR trong repo. Có ba bước: tìm xe, tìm biển số gắn trên xe đó, rồi đọc chữ trên biển. Chạy được trên ảnh, video và camera. Nơi dùng chính là bãi giữ xe.
+Phần này độc lập với các bài tập và đồ án OCR trong repo. Có ba bước: tìm xe, tìm biển số gắn trên xe đó, rồi đọc chữ trên biển. Chạy được trên ảnh, video và camera. Nơi dùng chính là bãi giữ xe, nên có thêm sổ ghi xe vào ra.
 
 ## Dữ liệu
 
@@ -91,12 +91,12 @@ python nhan_bien.py anh.jpg --model ket_qua/tim_bien/weights/best.pt --model-doc
 
 Có thể đưa vào một ảnh hoặc cả thư mục. Ảnh vẽ khung và `bien.csv` nằm trong `ket_qua/nhan_bien/`. Bỏ `--model-doc` thì không đọc chữ, bỏ `--model-nen` thì không có bước 4 bên dưới.
 
-1. YOLO26m có sẵn (train trên COCO) tìm ô tô, xe máy, xe buýt, xe tải, nhìn ở ba cỡ 640, 320 và 192 vì camera cổng chụp gần, xe tràn khung hình thì cỡ 640 hay bỏ sót. Không có xe thì dừng, không quét biển.
+1. YOLO26m có sẵn (train trên COCO) tìm ô tô, xe máy, xe đạp, xe buýt, xe tải, nhìn ở ba cỡ 640, 320 và 192 vì camera cổng chụp gần, xe tràn khung hình thì cỡ 640 hay bỏ sót. Vẫn không thấy thì nhìn thêm cỡ 256 và 128. Không có xe thì dừng, không quét biển.
 2. Mô hình đã train tìm biển số trong ảnh.
 3. Biển phải nằm trong khung một chiếc xe. Nếu nó nằm trên bàn, ghế đứng trước xe thì bị loại.
 4. Mô hình nhìn nền xem một ô vuông quanh biển, rộng gấp 4 lần biển. Chính cái biển được tô xám nên mô hình chỉ dựa vào thứ xung quanh. Nếu xung quanh không giống xe thì loại. Khung xe ở bước 1 mà yếu (0,05 đến 0,15) thì chỉ nhận khi bước này rất chắc (từ 0,9).
 
-Mô hình nhìn nền là YOLO26n phân loại, train bằng `train_nen.py` trên khoảng 15 nghìn ô ảnh: quanh biển thật và thân xe trong COCO train2017, đối lại là bàn ghế, người, đồ vật, và ghế ghép chắn trước xe.
+Mô hình nhìn nền là YOLO26n phân loại, train bằng `train_nen.py` trên khoảng 25 nghìn ô ảnh: quanh biển thật và thân xe trong COCO train2017, đối lại là bàn ghế, người, đồ vật, và ghế ghép chắn trước xe. Lúc dùng thì nhìn ba lần (để nguyên, lật ngang, cắt sát hơn) rồi lấy trung bình.
 
 Để đo, `tao_anh_ngoai_xe.py` ghép biển cắt từ ảnh thật lên bàn ghế trong ảnh COCO, rồi `danh_gia_xe.py` đếm số biển được nhận:
 
@@ -120,18 +120,23 @@ Hạn chế:
 
 Train bằng [Vietnamese license plate OCR](https://www.kaggle.com/datasets/topkek69/vietnamese-license-plate-ocr) (Apache 2.0): 1198 biển ô tô, xe máy chụp thật, còn lại là biển dựng bằng máy. Val và test chỉ lấy biển thật. Cùng một số xe thì chỉ nằm ở một tập.
 
-`doc_bien.py` là một CNN nhỏ kèm attention, khoảng 0,8 triệu tham số. Ảnh biển đưa về xám 96x160, mô hình đoán thẳng từng ký tự theo thứ tự nên biển một dòng và hai dòng dùng chung, không phải tách dòng. Khi train có hai việc làm thêm:
+`doc_bien.py` là một CNN nhỏ kèm attention, khoảng 0,8 triệu tham số. Ảnh biển đưa về xám 96x160, mô hình đoán thẳng từng ký tự theo thứ tự nên biển một dòng và hai dòng dùng chung, không phải tách dòng. Khi train có làm thêm:
 
-- Xoay, làm xiên ảnh nhiều hơn với biển vuông, vì biển xe máy thường chụp nghiêng.
+- Xoay, làm xiên ảnh nhiều hơn với biển vuông, vì biển xe máy thường chụp nghiêng. Thêm lóa đèn, mờ do xe chạy, biển nhỏ do ở xa.
 - Tráo ký tự trên biển dựng sẵn, vì bộ ảnh có rất ít sê-ri hai chữ cái kiểu 29-AC.
-
-- Sê-ri chữ N trong bộ ảnh ít hơn chữ M hơn ba lần, mô hình đọc N thành M. Nên chữ cái ít gặp và dạng biển ít gặp được lấy mẫu nhiều hơn.
+- Chữ cái, mã tỉnh và dạng biển ít gặp được lấy mẫu nhiều hơn. Ví dụ sê-ri chữ N ít hơn chữ M hơn ba lần, trước đó mô hình đọc N thành M.
 
 Bộ ảnh này ít biển thật, nên `gan_nhan_them.py` lấy thêm biển trong tập train của bộ tìm biển, cho mô hình tự gán nhãn, các bản tăng cường của cùng một ảnh bỏ phiếu với nhau. Mình soát bằng mắt các biển đọc chưa chắc, sửa hoặc bỏ biển gán sai, còn khoảng 2800 biển số khác nhau rồi train tiếp hai lượt:
 
 ```bash
 python gan_nhan_them.py --model-doc ket_qua/doc_bien/doc_bien.pt
 python train_doc.py --them ket_qua/nhan_them/nhan.csv --tu ket_qua/doc_bien/doc_bien.pt --epochs 30
+```
+
+Lượt sau cùng thêm bộ [iot-parking-plates](https://www.kaggle.com/datasets/saimonv/iot-parking-plates), trong đó phần lớn là bộ VNLP: hơn 37 nghìn biển đã cắt kèm chữ, chụp ở trạm đăng kiểm và bãi xe. Biển số nào có trong val hoặc test thì bỏ khỏi train. Người đăng ghi chỉ dùng cho học tập.
+
+```bash
+python train_doc.py --vnlp --them ket_qua/nhan_them/nhan.csv --tu ket_qua/doc_bien/doc_bien.pt --epochs 20
 ```
 
 Khi đọc, mỗi biển được đọc năm lần (để nguyên, cắt vào, nới ra, xoay hai phía) rồi lấy trung bình.
@@ -170,14 +175,44 @@ Mỗi biển được theo qua các khung hình, các lần đọc bỏ phiếu 
 
 Thay `xe.mp4` bằng `0` để dùng webcam, hoặc địa chỉ `rtsp://...` của camera cổng. Khi đó chương trình luôn lấy khung mới nhất nên không bị trễ dần, mất tín hiệu thì tự nối lại, chỉ ghi bảng chứ không ghi hình, bấm Ctrl+C để dừng. Phần này mới thử trên video dựng từ ảnh chụp và luồng camera giả lập, chưa thử với camera thật.
 
-## Trang thử
+Tìm xe là bước nặng nhất. Trên máy 4 nhân không có GPU, mỗi khung mất khoảng 0,4 giây, thêm `--model-xe yolo26s.pt` thì còn khoảng 0,2 giây.
+
+### Sổ xe vào ra
+
+Mỗi cổng chạy một chương trình, dùng chung thư mục sổ:
+
+```bash
+python nhan_bien_video.py rtsp://... --huong vao --model ... --model-doc ... --model-nen ...
+python nhan_bien_video.py rtsp://... --huong ra --model ... --model-doc ... --model-nen ...
+```
+
+- Xe đọc chắc thì ghi vào `ket_qua/so_xe/so_xe.db` ngay, kèm ảnh toàn cảnh và ảnh biển. Xe đọc chưa chắc thì đợi xe đi khỏi rồi ghi, đánh dấu cần xem lại.
+- Lượt vào và lượt ra ghép theo biển số. Nếu một trong hai lần đọc chưa chắc thì cho lệch một ký tự, miễn là chỉ có một xe như vậy trong bãi, và có ghi chú để người trực xem lại.
+- Camera nhìn thấy cả xe đang đậu thì thêm `--vung 0.2,0.3,0.9,1` (trái, trên, phải, dưới, tính theo tỉ lệ khung hình) để chỉ ghi xe trong vùng cổng.
+- `python so_xe.py` in xe đang trong bãi, `--xuat luot_xe.csv` xuất ra tệp mở được bằng Excel.
+- `--giu-ngay 30` xóa ảnh cũ hơn 30 ngày, các dòng trong sổ vẫn còn.
+
+### Xe đạp, xe điện
+
+| Xe | Biển số | Chương trình làm gì |
+|---|---|---|
+| Xe đạp, xe đạp điện (có bàn đạp, tối đa 25 km/h) | không phải gắn | ghi một dòng kèm ảnh, người trực gõ số vé |
+| Xe máy điện, mô tô điện | phải đăng ký và gắn biển | đọc biển như xe máy, sê-ri MĐ thì ghi là xe máy điện |
+| Ô tô điện | như ô tô | đọc biển như ô tô |
+
+Mô hình tìm xe không phân biệt được xe đạp điện với xe đạp hay xe máy chỉ bằng dáng, nên chương trình dựa vào việc xe có biển hay không. Xe hai bánh đi qua cổng mà không thấy biển thì vẫn được ghi lại chứ không bỏ qua. Nhờ vậy xe máy bị che biển cũng không lọt.
+
+## Trang web
 
 ```bash
 pip install streamlit
-streamlit run app.py
+streamlit run app.py --server.address localhost
 ```
 
-Chọn một ảnh, trang vẽ khung xe, khung biển và ghi chữ đọc được. Cần có sẵn ba tệp mô hình trong `ket_qua/`, hoặc sửa đường dẫn ở cột bên trái.
+- **Thử trên ảnh**: chọn một hoặc nhiều ảnh, trang vẽ khung xe, khung biển và ghi chữ đọc được. Cần có sẵn ba tệp mô hình trong `ket_qua/`, hoặc sửa đường dẫn ở cột bên trái.
+- **Sổ xe vào ra**: xe đang trong bãi, các lượt cần xem lại (sửa biển, gõ số vé hoặc bỏ dòng ghi nhầm), tìm lượt cũ kèm ảnh, tải bảng CSV, ghi tay khi camera bỏ sót.
+
+Trang này không có đăng nhập, nên chỉ mở trên máy của người trực như lệnh trên.
 
 ## Đọc kết quả
 

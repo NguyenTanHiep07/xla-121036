@@ -6,6 +6,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import nhan_bien_video
 from nhan_bien_video import GIAY_GOP, GIAY_MAT, Camera, TheoDoi
 
 
@@ -42,7 +43,7 @@ def test_mat_dau_roi_thay_lai_thi_gop():
         td.cap_nhat([bien(100, "30A12345")], t)
         td.cap_nhat([], t + 0.05)
     kq = td.ket_qua()
-    assert len(td.vet) == 2 and len(kq) == 1
+    assert len(td.xong + td.vet) == 2 and len(kq) == 1
     assert kq.loc[0, "tu_giay"] == 0 and kq.loc[0, "den_giay"] == pytest.approx(GIAY_MAT + 2.1)
 
 
@@ -101,3 +102,27 @@ def test_mot_lan_diem_cao_chua_du_chac():
     for i, conf in enumerate((0.6, 0.62, 0.75, 0.58, 0.6, 0.61)):
         td.cap_nhat([bien(100, "86BG59096", conf)], i * 0.1)
     assert not td.ket_qua().loc[0, "chac"]
+
+
+def test_camera_mat_tin_hieu_thi_noi_lai(monkeypatch, capsys):
+    class Vao:
+        def __init__(self, khung):
+            self.khung = list(khung)
+
+        def read(self):
+            time.sleep(0.05)
+            return (True, self.khung.pop(0)) if self.khung else (False, None)
+
+        def release(self):
+            pass
+
+    # Lần nối đầu vẫn chưa có hình, lần sau mới có.
+    lan = iter([Vao([]), Vao(range(100, 200))])
+    ngu = time.sleep
+    monkeypatch.setattr(nhan_bien_video, "mo_nguon", lambda nguon: next(lan))
+    monkeypatch.setattr(nhan_bien_video.time, "sleep", lambda s: ngu(min(s, 0.05)))
+    khung = Camera("rtsp://gia", Vao([1])).cac_khung()
+    assert next(khung)[1] == 1
+    assert next(khung)[1] >= 100
+    ra = capsys.readouterr().out
+    assert ra.count("Mất tín hiệu") == 1 and ra.count("Đã nối lại") == 1

@@ -144,5 +144,23 @@ def test_tan_suat_lay_mau():
     that = np.arange(500) < 100
     w = td.tan_suat(chu, that)
     assert isinstance(w, np.ndarray)
-    assert w[that].sum() == pytest.approx(0.5 * w.sum())
-    assert w[95] == pytest.approx(3 * w[0])
+    assert w[that].sum() == pytest.approx(2 / 3 * w.sum())
+    assert w[95] == pytest.approx(9 * w[0])  # hiếm cả dạng biển lẫn mã tỉnh
+
+
+def test_loa_den_lam_sang_len_va_khong_doi_co():
+    rng = np.random.default_rng(0)
+    anh = np.full((60, 90), 80, np.float32)
+    for _ in range(20):
+        ra = td.loa_den(anh, rng)
+        assert ra.shape == anh.shape and (ra >= anh - 1e-3).all() and ra.max() <= 255
+    assert (anh == 80).all()
+
+
+def test_doc_vnlp(tmp_path):
+    (tmp_path / "ocr").mkdir()
+    for ten, nhan in (("train", ["36A12345", "xx"]), ("val", ["29A11111"]), ("test", ["30E-222.22"])):
+        pd.DataFrame({"path": [f"crops/{ten}{i}.jpg" for i in range(len(nhan))], "label": nhan}).to_csv(tmp_path / "ocr" / f"{ten}.csv", index=False)
+    b = td.doc_vnlp(tmp_path)
+    assert list(b["chu"]) == ["36A12345", "29A11111", "30E22222"] and list(b["tap"]) == ["train", "val", "test"]
+    assert b["tep"].iloc[0] == tmp_path / "ocr" / "crops/train0.jpg"
