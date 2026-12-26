@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import nhan_bien_video
 from nhan_bien import VatThe
-from nhan_bien_video import GIAY_GOP, GhiSo, TheoDoi, ghi_duoc, xe_qua_cong
+from nhan_bien_video import GIAY_GOP, GhiSo, TheoDoi, VetBien, ghi_duoc, xe_qua_cong
 from so_xe import SoXe, con_trong_bai, ghep_luot
 
 LUC = datetime(2026, 12, 26, 8)
@@ -150,9 +150,10 @@ def di_qua(so, lop, ds_bien, dung_yen=False):
     for i in range(6):
         x = 0 if dung_yen else 40 * i
         vat_the = [VatThe(lop, 0.8, (x, 50, x + 150, 300))]
-        ds = xe_qua_cong(vat_the, [{"hop": (x + 60, 200, x + 90, 220)}] if i in ds_bien else [], 400)
+        ds = xe_qua_cong(vat_the, [{"hop": (x + 60, 200, x + 90, 220), "chac": False}] if i in ds_bien else [], 400)
         for d, vet in zip(ds, td.cap_nhat(ds, i * 0.3)):
-            vet.loai, vet.co_bien = "xe dap", d["co_bien"] or (vet.co_bien and vet.so_lan > 1)
+            vet.loai = "xe dap"
+            vet.so_bien += d["so_bien"]
             vet.giu_anh(d, ANH, d["conf_chu"])
     td.cap_nhat([], 60)
     return [ghi.ghi_khong_bien(v, 60) for v in td.lay_xong()]
@@ -165,13 +166,32 @@ def test_xe_dap_khong_bien_van_ghi(so):
 
 
 def test_xe_co_bien_hoac_dung_yen_thi_khong_ghi_them(so):
-    assert di_qua(so, 3, [2]) == [False]
+    assert di_qua(so, 3, [2, 3]) == [False]
     assert di_qua(so, 1, [], dung_yen=True) == [False]
     assert so.bang().empty
 
 
-def test_xe_nho_ngoai_duong_va_o_to_khong_tinh():
-    assert xe_qua_cong([VatThe(1, 0.9, (0, 0, 50, 60)), VatThe(2, 0.9, (0, 0, 300, 390))], [], 400) == []
+@pytest.mark.parametrize("loai, ghi_xe", [("xe may", False), ("o to", True)])
+def test_vet_xe_bi_dut_thi_khong_ghi_lai(so, loai, ghi_xe):
+    """Vừa ghi một biển ở đúng chỗ xe này hiện ra: cùng loại xe thì là một xe, khác loại thì là xe đi sau."""
+    ghi = GhiSo(so, "vao")
+    bien_truoc = VetBien((60, 200, 90, 220), 0, 1, (60, 200, 90, 220), 3, loai, (0.9, ANH, ANH[:50, :50]))
+    ghi.ghi(bien_truoc, 1)
+    xe = VetBien((0, 50, 150, 300), 2, 4, (300, 50, 450, 300), 5, "xe dap", (0.9, ANH, ANH[:50, :50]))
+    assert ghi.ghi_khong_bien(xe, 4) == ghi_xe
+
+
+def test_bien_chi_thoang_thay_thi_van_ghi_xe(so):
+    assert di_qua(so, 2, [2]) == [True]
+
+
+def test_loc_xe_qua_cong():
+    o_to, xe_may = VatThe(2, 0.9, (0, 0, 300, 390)), VatThe(3, 0.8, (50, 150, 150, 380))
+    nho, mot_phan, mo = VatThe(1, 0.9, (0, 0, 50, 60)), VatThe(7, 0.9, (0, 10, 200, 300)), VatThe(2, 0.2, (400, 0, 700, 390))
+    bien = [{"hop": (100, 300, 140, 320), "chac": True}]
+    ds = xe_qua_cong([nho, mot_phan, xe_may, o_to, mo], bien, 400)
+    assert [d["xe"] for d in ds] == [o_to, xe_may]
+    assert all(d["so_bien"] == 2 for d in ds)
 
 
 def test_chi_ghi_xe_trong_vung(so, monkeypatch, capsys):

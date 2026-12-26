@@ -46,7 +46,7 @@ CONF_DO_VAT_SOI = 0.2
 VUNG_NEN = 4  # ô nền quanh biển, rộng gấp mấy lần cạnh dài của biển
 CO_NEN = 128
 LE_GAN = 20
-CONF_NEN = 0.4  # xác suất nền là xe thấp hơn mức này thì loại
+CONF_NEN = 0.5  # xác suất nền là xe thấp hơn mức này thì loại
 
 CONF_CHU = 0.7  # ký tự kém chắc nhất dưới mức này thì đánh dấu là chưa chắc
 

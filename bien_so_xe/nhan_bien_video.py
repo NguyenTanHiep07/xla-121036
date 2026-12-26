@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 
 from doc_bien import dung_dang, khoang_cach
-from nhan_bien import CONF_CHU, NhanBien, VatThe, bo_trung, cat, chua_tam, ten_loai, ve
+from nhan_bien import CONF_CHU, XE, XE_DAP, NhanBien, VatThe, cat, chua_tam, dien_tich, ten_loai, ve
 from so_xe import HUONG, THU_MUC, SoXe
 
 SO_LAN_MIN = 2  # biển chỉ hiện ở một khung thì dễ là báo nhầm
@@ -31,8 +31,10 @@ GIAY_MAT = 1.0  # quá lâu không thấy lại thì coi là biển khác
 GIAY_CHAM = 5.0  # nếu chỉ vì máy xử lý chậm (biển vẫn có ở khung liền trước) thì chờ lâu hơn
 GIAY_NOI = 10  # chờ camera trả lời lúc nối
 GIAY_CHO = 4  # camera treo, không gửi hình mà cũng không ngắt. OpenCV thử đọc ba lần nên thực tế chờ khoảng 12 giây
-CONF_XE_QUA = 0.4  # xe đạp, xe máy phải rõ cỡ này mới ghi là xe không có biển
+CONF_XE_QUA = 0.4  # xe phải rõ cỡ này mới ghi là xe không thấy biển
 CAO_XE_QUA = 0.35  # và cao ít nhất chừng này so với khung hình, để không ghi xe chạy ngoài đường
+HAI_BANH = {1, 3}  # xe đạp, xe máy
+TEN_HAI_BANH = {"xe dap", "xe may", "xe may dien"}
 GIAY_GOP = 30.0  # cùng biển số nhưng cách nhau lâu hơn thì là lượt khác, như xe vào rồi ra
 
 
@@ -46,7 +48,7 @@ class VetBien:
     loai: str = ""
     ro_nhat: tuple[float, np.ndarray, np.ndarray] | None = None  # điểm, ảnh toàn cảnh, ảnh biển
     ma: int | None = None  # số dòng trong sổ xe
-    co_bien: bool = True  # chỉ dùng khi theo dõi cả chiếc xe
+    so_bien: int = 0  # số khung thấy biển trên xe, chỉ dùng khi theo dõi cả chiếc xe
     phieu: Counter = field(default_factory=Counter)
     conf: dict[str, list[float]] = field(default_factory=dict)
 
@@ -89,6 +91,12 @@ def do_lech(a, b) -> float:
     """Khoảng cách hai tâm, tính theo bề rộng biển lớn hơn."""
     dx, dy = (a[0] + a[2] - b[0] - b[2]) / 2, (a[1] + a[3] - b[1] - b[3]) / 2
     return (dx * dx + dy * dy) ** 0.5 / max(a[2] - a[0], b[2] - b[0], 1e-6)
+
+
+def phan_chung(nho, to) -> float:
+    """Phần của hộp nho nằm trong hộp to."""
+    giao = (max(nho[0], to[0]), max(nho[1], to[1]), min(nho[2], to[2]), min(nho[3], to[3]))
+    return dien_tich(giao) / max(dien_tich(nho), 1e-6)
 
 
 class TheoDoi:
@@ -184,13 +192,18 @@ class GhiSo:
         return moi
 
     def ghi_khong_bien(self, xe: VetBien, giay: float) -> bool:
-        """Xe đạp, xe đạp điện hoặc xe máy đi qua mà không thấy biển: vẫn ghi một dòng kèm ảnh."""
+        """Xe đi qua mà không thấy biển (xe đạp, xe bị che biển, biển bị bỏ sót): vẫn ghi một dòng kèm ảnh."""
         dai = [(h[3] - h[1]) for h in (xe.dau, xe.hop)]
         dung_yen = do_lech(xe.dau, xe.hop) < 0.3 and min(dai) > 0.77 * max(dai)
-        if xe.co_bien or dung_yen:
+        if xe.so_bien >= SO_LAN_MIN or dung_yen:
             return False
         for v in self.gan_day:  # vết của xe bị đứt, đoạn kia đã thấy biển
-            if v.tu <= xe.den + GIAY_CHAM and v.den >= xe.tu - GIAY_CHAM and (chua_tam(xe.hop, v.hop, 0.3) or chua_tam(xe.dau, v.hop, 0.3)):
+            if (v.loai in TEN_HAI_BANH) != (xe.loai in TEN_HAI_BANH):
+                continue
+            sau = 0 <= xe.tu - v.den <= GIAY_CHAM and chua_tam(xe.dau, v.hop, 0.1)
+            truoc = 0 <= v.tu - xe.den <= GIAY_CHAM and chua_tam(xe.hop, v.dau, 0.1)
+            cung_luc = v.tu < xe.den and xe.tu < v.den and (chua_tam(xe.dau, v.hop, 0.3) or chua_tam(xe.hop, v.hop, 0.3))
+            if sau or truoc or cung_luc:
                 return False
         xe.ma = self.so.them(self.huong, "", False, xe.loai, datetime.now() - timedelta(seconds=giay - xe.tu))
         self.so.luu_anh(xe.ma, *xe.ro_nhat[1:])
@@ -209,11 +222,18 @@ class GhiSo:
 
 
 def xe_qua_cong(vat_the: list[VatThe], bien: list[dict], cao_anh: int) -> list[dict]:
-    """Xe đạp, xe máy ở gần camera, viết dưới dạng như biển số để dùng chung TheoDoi."""
-    xe = [(v.hop, v.conf, v) for v in vat_the if v.lop in (1, 3) and v.conf >= CONF_XE_QUA and v.hop[3] - v.hop[1] >= CAO_XE_QUA * cao_anh]
+    """Các xe ở gần camera, viết dưới dạng như biển số để dùng chung TheoDoi. bien chỉ gồm biển đã được nhận."""
+    xe = [v for v in vat_the if v.lop in XE | XE_DAP and v.conf >= CONF_XE_QUA and v.hop[3] - v.hop[1] >= CAO_XE_QUA * cao_anh]
+    giu: list[VatThe] = []
+    for v in sorted(xe, key=lambda v: -dien_tich(v.hop)):
+        # Khung chỉ ôm một phần xe thì bỏ. Xe máy đứng trước ô tô thì vẫn là xe riêng.
+        if not any((v.lop in HAI_BANH) == (g.lop in HAI_BANH) and phan_chung(v.hop, g.hop) > 0.7 for g in giu):
+            giu.append(v)
     return [
-        {"hop": hop, "chu": "", "conf_chu": conf, "chac": False, "xe": v, "co_bien": any(chua_tam(hop, b["hop"]) for b in bien)}
-        for hop, conf, v in bo_trung(xe, 0.5)
+        # Biển đọc chắc thì thấy một khung cũng đủ.
+        {"hop": v.hop, "chu": "", "conf_chu": v.conf, "chac": False, "xe": v,
+         "so_bien": max((1 + b["chac"] for b in bien if chua_tam(v.hop, b["hop"])), default=0)}
+        for v in giu
     ]
 
 
@@ -343,11 +363,11 @@ def chay_camera(may: NhanBien, nguon: int | str, huong: str, so: SoXe, giu_ngay:
                 vet.giu_anh(b, anh, b["conf_chu"])
                 if ghi_duoc(vet) and vet.ma is None and ghi.ghi(vet, giay):
                     print(ghi.loi_nhan(vet), flush=True)
-            xe = xe_qua_cong(vat_the, bien, len(anh)) if anh is not None else []
+            xe = xe_qua_cong(vat_the, nhan, len(anh)) if anh is not None else []
             xe = [x for x in xe if trong_vung(x["hop"], vung, anh)]
             for x, vet in zip(xe, theo_xe.cap_nhat(xe, giay)):
                 vet.loai = ten_loai(x["xe"])
-                vet.co_bien = x["co_bien"] or (vet.co_bien and vet.so_lan > 1)
+                vet.so_bien += x["so_bien"]
                 x1, y1, x2, y2 = x["hop"]
                 vet.giu_anh(x, anh, (x2 - x1) * (y2 - y1))  # lúc mới ló vào khung thì hộp còn nhỏ
             ket_thuc(theo_bien.lay_xong(), theo_xe.lay_xong())

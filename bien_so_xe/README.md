@@ -200,7 +200,7 @@ python nhan_bien_video.py rtsp://... --huong ra --model ... --model-doc ... --mo
 | Xe máy điện, mô tô điện | phải đăng ký và gắn biển | đọc biển như xe máy, sê-ri MĐ thì ghi là xe máy điện |
 | Ô tô điện | như ô tô | đọc biển như ô tô |
 
-Mô hình tìm xe không phân biệt được xe đạp điện với xe đạp hay xe máy chỉ bằng dáng, nên chương trình dựa vào việc xe có biển hay không. Xe hai bánh đi qua cổng mà không thấy biển thì vẫn được ghi lại chứ không bỏ qua. Nhờ vậy xe máy bị che biển cũng không lọt.
+Mô hình tìm xe không phân biệt được xe đạp điện với xe đạp hay xe máy chỉ bằng dáng, nên chương trình dựa vào việc xe có biển hay không. Xe nào đi qua cổng mà không thấy biển thì vẫn được ghi lại kèm ảnh chứ không bỏ qua. Nhờ vậy xe bị che biển, hoặc biển bị mô hình bỏ sót, cũng không lọt.
 
 ## Trang web
 
