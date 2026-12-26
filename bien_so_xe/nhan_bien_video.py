@@ -7,12 +7,14 @@ Chạy (thay xe.mp4 bằng 0 để dùng webcam, hoặc rtsp://... để dùng c
 from __future__ import annotations
 
 import argparse
+import threading
 import time
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import cv2
+import numpy as np
 import pandas as pd
 
 from doc_bien import dung_dang, khoang_cach
@@ -21,6 +23,7 @@ from nhan_bien import CONF_CHU, NhanBien, ve
 SO_LAN_MIN = 2  # biển chỉ hiện ở một khung thì dễ là báo nhầm
 KHAC_CHU = 3  # hai lần đọc đều chắc mà khác từ 3 ký tự thì là hai xe khác nhau
 GIAY_MAT = 1.0  # quá lâu không thấy lại thì coi là biển khác
+GIAY_CHAM = 5.0  # nếu chỉ vì máy xử lý chậm (biển vẫn có ở khung liền trước) thì chờ lâu hơn
 GIAY_GOP = 30.0  # cùng biển số nhưng cách nhau lâu hơn thì là lượt khác, như xe vào rồi ra
 
 
@@ -32,14 +35,14 @@ class VetBien:
     so_lan: int = 0
     da_bao: bool = False
     phieu: Counter = field(default_factory=Counter)
-    conf_max: dict[str, float] = field(default_factory=dict)
+    conf: dict[str, list[float]] = field(default_factory=dict)
 
     def them(self, bien: dict, giay: float) -> None:
         self.hop, self.den = bien["hop"], giay
         self.so_lan += 1
         if bien["chu"]:
             self.phieu[bien["chu"]] += bien["conf_chu"] ** 2
-            self.conf_max[bien["chu"]] = max(self.conf_max.get(bien["chu"], 0.0), bien["conf_chu"])
+            self.conf.setdefault(bien["chu"], []).append(bien["conf_chu"])
 
     @property
     def chu(self) -> str:
@@ -48,7 +51,11 @@ class VetBien:
     @property
     def chac(self) -> bool:
         chu = self.chu
-        return bool(chu) and self.phieu[chu] > 0.5 * self.phieu.total() and self.conf_max[chu] >= CONF_CHU and dung_dang(chu)
+        if not chu or self.phieu[chu] <= 0.5 * self.phieu.total() or not dung_dang(chu):
+            return False
+        # Đọc nhiều lần thì kiểu gì cũng có lần điểm cao, nên lấy trung bình nửa tốt nhất chứ không lấy lần cao nhất.
+        conf = sorted(self.conf[chu], reverse=True)
+        return float(np.mean(conf[: (len(conf) + 1) // 2])) >= CONF_CHU
 
 
 def khac_xe(vet: VetBien, bien: dict) -> bool:
@@ -65,10 +72,13 @@ class TheoDoi:
     def __init__(self, lech_max: float = 1.5):
         self.lech_max = lech_max
         self.vet: list[VetBien] = []
+        self.lan_truoc = 0.0
 
     def cap_nhat(self, bien: list[dict], giay: float) -> list[VetBien]:
         """Ghép từng biển vào vết gần nhất, trả về vết tương ứng của mỗi biển."""
-        con = [v for v in self.vet if giay - v.den <= GIAY_MAT]
+        # Máy chậm thì hai khung liền nhau cũng có thể cách nhau quá GIAY_MAT.
+        con = [v for v in self.vet if giay - v.den <= (GIAY_CHAM if v.den >= self.lan_truoc else GIAY_MAT)]
+        self.lan_truoc = giay
         cap = sorted(
             ((do_lech(v.hop, b["hop"]), i, j) for i, v in enumerate(con) for j, b in enumerate(bien) if not khac_xe(v, b)), key=lambda c: c[0]
         )
@@ -102,6 +112,48 @@ class TheoDoi:
         return pd.DataFrame(luot, columns=["chu", "chac", "so_lan", "tu_giay", "den_giay"]).round(2)
 
 
+class Camera:
+    """Luôn đưa khung mới nhất. Máy xử lý chậm hơn camera thì bỏ khung cũ, không để hình bị trễ dần."""
+
+    def __init__(self, nguon: int | str, vao: cv2.VideoCapture):
+        self.nguon, self.vao = nguon, vao
+        self.anh = None
+        self.khoa = threading.Condition()
+        threading.Thread(target=self._doc, daemon=True).start()
+
+    def _doc(self) -> None:
+        while True:
+            co, anh = self.vao.read()
+            if not co:
+                print("Mất tín hiệu camera, đang nối lại...", flush=True)
+                time.sleep(3)
+                self.vao.open(self.nguon)
+                continue
+            with self.khoa:
+                self.anh = anh
+                self.khoa.notify()
+
+    def cac_khung(self):
+        dau = time.monotonic()
+        while True:
+            with self.khoa:
+                # Chờ từng giây một để Ctrl+C trên Windows vẫn có tác dụng.
+                while self.anh is None:
+                    self.khoa.wait(1)
+                anh, self.anh = self.anh, None
+            yield time.monotonic() - dau, anh
+
+
+def khung_tu_tep(vao: cv2.VideoCapture, fps: float, buoc: int):
+    i = 0
+    while vao.grab():
+        if i % buoc == 0:
+            co, anh = vao.retrieve()
+            if co:
+                yield i / fps, anh
+        i += 1
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("video", help="tệp video, số thứ tự webcam hoặc địa chỉ rtsp://, http:// của camera")
@@ -109,7 +161,7 @@ def main() -> None:
     ap.add_argument("--model-doc", type=Path, required=True, help="mô hình đọc chữ đã train")
     ap.add_argument("--model-nen", type=Path)
     ap.add_argument("--model-xe", default="yolo26m.pt")
-    ap.add_argument("--buoc", type=int, default=3, help="xử lý một khung trong mỗi BUOC khung")
+    ap.add_argument("--buoc", type=int, default=3, help="với tệp video, xử lý một khung trong mỗi BUOC khung")
     ap.add_argument("--imgsz", type=int, default=640)
     ap.add_argument("--device", default=None)
     ap.add_argument("--ra", type=Path, default=Path("ket_qua/video"))
@@ -119,7 +171,8 @@ def main() -> None:
 
     la_tep = Path(args.video).is_file()
     ten = Path(args.video).stem if la_tep else time.strftime("camera_%Y%m%d_%H%M%S")
-    vao = cv2.VideoCapture(int(args.video) if not la_tep and args.video.isdigit() else args.video)
+    nguon = int(args.video) if not la_tep and args.video.isdigit() else args.video
+    vao = cv2.VideoCapture(nguon)
     if not vao.isOpened():
         raise SystemExit(f"Không mở được {args.video}")
     fps = vao.get(cv2.CAP_PROP_FPS) or 25.0
@@ -128,16 +181,10 @@ def main() -> None:
     args.ra.mkdir(parents=True, exist_ok=True)
     tep_ra, tep_bien = args.ra / f"{ten}_kq.mp4", args.ra / f"{ten}_bien.csv"
     ra = None
-    i, dau = 0, time.monotonic()
+    so_khung = 0
     try:
-        while vao.grab():
-            i += 1
-            if (i - 1) % args.buoc:
-                continue
-            co, anh = vao.retrieve()
-            if not co:
-                continue
-            giay = (i - 1) / fps if la_tep else time.monotonic() - dau
+        for giay, anh in khung_tu_tep(vao, fps, args.buoc) if la_tep else Camera(nguon, vao).cac_khung():
+            so_khung += 1
             vat_the, bien = may(anh)
             nhan = [b for b in bien if b["xe"]]
             for b, vet in zip(nhan, theo_doi.cap_nhat(nhan, giay)):
@@ -153,8 +200,7 @@ def main() -> None:
                 ra.write(hinh)
     except KeyboardInterrupt:
         print("Đã dừng.")
-    vao.release()
-    if i == 0:
+    if so_khung == 0:
         raise SystemExit(f"{args.video} không có khung hình nào")
     if ra is not None:
         ra.release()

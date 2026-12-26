@@ -143,5 +143,6 @@ def test_tan_suat_lay_mau():
     chu = pd.Series(["30A12345"] * 90 + ["29A1910"] * 10 + ["30A12345"] * 400)
     that = np.arange(500) < 100
     w = td.tan_suat(chu, that)
+    assert isinstance(w, np.ndarray)
     assert w[that].sum() == pytest.approx(0.5 * w.sum())
     assert w[95] == pytest.approx(3 * w[0])

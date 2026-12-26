@@ -22,6 +22,7 @@ from doc_bien import SO_O, DocBien, chon_may, chuan_hoa, khoang_cach, ma_hoa, na
 from du_lieu import doc_anh
 from tim_nguon import tim_nguon
 
+CONF_KHO = 0.7
 BO_KAGGLE = "topkek69/vietnamese-license-plate-ocr"
 
 
@@ -205,7 +206,7 @@ def tan_suat(chu: pd.Series, that: np.ndarray) -> np.ndarray:
     trong_so = np.ones(len(chu))
     for cot in (dang, chu_cai):
         dem = cot.groupby([that, cot]).transform("size")
-        trong_so *= np.sqrt(dem.groupby(that).transform("max") / dem).clip(upper=4)
+        trong_so *= np.sqrt(dem.groupby(that).transform("max") / dem).clip(upper=4).to_numpy()
     for nhom in (that, ~that):
         trong_so[nhom] /= trong_so[nhom].sum()
     return trong_so
@@ -249,6 +250,12 @@ def main() -> None:
     phan = {t: b[b["tap"] == t] for t in ("train", "val")}
     train, val = BoBien(phan["train"], True), BoBien(phan["val"], False)
     trong_so = tan_suat(phan["train"]["chu"], phan["train"]["that"].to_numpy())
+    if args.tu:  # biển thật mà mô hình cũ còn đọc sai hoặc chưa chắc thì cho gặp gấp ba
+        doc = nap(args.tu, args.device).doc([them_le(a) for a, t in zip(train.anh, phan["train"]["that"]) if t])
+        that = np.flatnonzero(phan["train"]["that"])
+        kho = [i for i, (chu, conf) in zip(that, doc) if chu != train.chu[i] or conf < CONF_KHO]
+        trong_so[kho] *= 3
+        print(f"{len(kho)}/{len(that)} biển thật còn khó", flush=True)
     lay = WeightedRandomSampler(torch.from_numpy(trong_so), len(train))
     tai = DataLoader(train, args.batch, sampler=lay, num_workers=args.workers, collate_fn=gop,
                      drop_last=True, persistent_workers=args.workers > 0)

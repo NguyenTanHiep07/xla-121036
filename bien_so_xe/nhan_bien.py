@@ -28,6 +28,8 @@ DO_VAT = {13: "bang ghe", 56: "ghe", 57: "ghe sofa", 59: "giuong", 60: "ban"}
 CONF_XE = 0.15
 CONF_XE_YEU = 0.05  # khung xe yếu cỡ này chỉ được tính khi nền quanh biển trông rất giống xe
 CONF_NEN_CHAC = 0.9
+# Camera cổng bãi xe chụp gần, xe tràn khung hình nên cỡ 640 hay bỏ sót. Nhìn lại ở cỡ nhỏ thì ra.
+CO_XE_GAN = (320, 192)
 CONF_DO_VAT = 0.15
 CONF_BIEN = 0.25
 NOI_XE = 0.05  # nới khung xe mỗi phía 5% vì biển hay nằm sát mép
@@ -142,8 +144,8 @@ class NhanBien:
 
     def tim_vat_the(self, anh: np.ndarray) -> list[VatThe]:
         hop = self._chay(self.xe, anh, imgsz=640, conf=CONF_XE_YEU, classes=[*XE, *DO_VAT])
-        # Camera cổng bãi xe chụp gần, xe tràn khung hình nên cỡ 640 hay bỏ sót. Nhìn lại ở cỡ nhỏ thì ra.
-        hop = np.concatenate([hop, self._chay(self.xe, anh, imgsz=320, conf=CONF_XE_YEU, classes=[*XE])])
+        gan = [self._chay(self.xe, anh, imgsz=co, conf=CONF_XE_YEU, classes=[*XE]) for co in CO_XE_GAN]
+        hop = np.concatenate([hop, *gan])
         ds = [(tuple(map(float, h[:4])), float(h[4]), int(h[5])) for h in hop]
         # Một chiếc bán tải hay bị khoanh hai lần, vừa là ô tô vừa là xe tải.
         ds = bo_trung([d for d in ds if d[2] in XE], 0.6) + [d for d in ds if d[2] in DO_VAT]
