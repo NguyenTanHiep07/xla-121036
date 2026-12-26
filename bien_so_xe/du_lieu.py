@@ -1,7 +1,8 @@
 """Đọc bộ ảnh biển số nhãn YOLO, kiểm tra nhãn và chia lại train/val/test.
 
 Chạy:
-    python du_lieu.py --nguon <thư mục bộ ảnh> --ra du_lieu/chia
+    python du_lieu.py            # tải bộ ảnh qua kagglehub
+    python du_lieu.py --them     # thêm hai bộ có nhiều ảnh camera bãi xe
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import cv2
 import matplotlib
 
 matplotlib.use("Agg")
@@ -24,9 +26,17 @@ import numpy as np
 import pandas as pd
 from PIL import Image, ImageOps
 
+from tim_nguon import tim_nguon
+
 BO_KAGGLE = "tanhphp/vietnamese-license-plates"
+BO_THEM = ("duydieunguyen/licenseplates", "bomaich/vnlicenseplate")
+SO_LOP_THEM = 2  # bộ đầu tách biển dài và biển vuông thành hai lớp, ở đây gộp làm một
+# Ảnh nào của hai bộ trên để riêng cho val và bai_xe (tập đo ở bãi xe). Chia theo biển số đọc được,
+# vì cùng một xe vào ra nhiều lần thì ảnh khác nhau, dHash không nhận ra.
+CHIA_THEM = Path(__file__).with_name("chia_bai_xe.csv")
 DUOI_ANH = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 TAP = ("train", "val", "test")
+BAI_XE = "bai_xe"
 
 # Biển dài ô tô 520x110 mm có tỉ lệ 4,7. Biển ngắn 330x165 là 2,0 và biển xe máy
 # 190x140 là 1,4. Lấy mốc 3,0 nằm giữa hai nhóm.
@@ -35,6 +45,18 @@ NGUONG_BIEN_DAI = 3.0
 CANH_HASH = 16
 # Hai ảnh khác nhau không quá 20/256 bit thì coi là cùng một ảnh gốc.
 NGUONG_HASH = 20
+
+
+def doc_anh(tep: Path) -> np.ndarray | None:
+    """Như cv2.imread, nhưng đọc được cả đường dẫn có dấu tiếng Việt trên Windows."""
+    try:
+        return cv2.imdecode(np.fromfile(tep, np.uint8), cv2.IMREAD_COLOR)
+    except (OSError, cv2.error):
+        return None
+
+
+def ghi_anh(tep: Path, anh: np.ndarray) -> None:
+    cv2.imencode(tep.suffix, anh)[1].tofile(tep)
 
 
 @dataclass
@@ -187,6 +209,12 @@ def gom_nhom(ds: list[Anh], nguong: int = NGUONG_HASH) -> int:
     return len(ma)
 
 
+def chia_them(ds: list[Anh], tep: Path = CHIA_THEM) -> None:
+    tap = dict(pd.read_csv(tep, dtype=str).itertuples(index=False))
+    for a in ds:
+        a.tap = tap.get(a.ten_goc, "train")
+
+
 def so_anh_goc(nhom: list[Anh]) -> int:
     return len({a.ten_goc for a in nhom})
 
@@ -249,7 +277,7 @@ def ghi_bo_chia(ds: list[Anh], ra: Path, chep: bool = False) -> Path:
             raise FileExistsError(f"{ra} đã có tệp khác, chọn thư mục --ra khác.")
         for ten in ("images", "labels"):
             shutil.rmtree(ra / ten, ignore_errors=True)
-    for tap in TAP:
+    for tap in (*TAP, BAI_XE):
         (ra / "images" / tap).mkdir(parents=True, exist_ok=True)
         (ra / "labels" / tap).mkdir(parents=True, exist_ok=True)
     for i, a in enumerate(ds):
@@ -260,21 +288,28 @@ def ghi_bo_chia(ds: list[Anh], ra: Path, chep: bool = False) -> Path:
         if chep:
             shutil.copy2(a.duong_dan, dich)
         else:
-            dich.symlink_to(a.duong_dan.resolve())
+            try:
+                dich.symlink_to(a.duong_dan.resolve())
+            except OSError:  # Windows không cho tạo liên kết nếu thiếu quyền quản trị
+                chep = True
+                shutil.copy2(a.duong_dan, dich)
         dong = (f"0 {x:.6f} {y:.6f} {w:.6f} {h:.6f}\n" for x, y, w, h in a.hop)
         (ra / "labels" / a.tap / (ten + ".txt")).write_text("".join(dong), encoding="utf-8")
-    yaml = ra / "data.yaml"
-    yaml.write_text(
-        f'path: "{ra.resolve().as_posix()}"\ntrain: images/train\nval: images/val\ntest: images/test\nnames:\n  0: bien_so\n',
-        encoding="utf-8",
-    )
-    return yaml
+    # Ultralytics chỉ biết ba tập train, val, test nên tập bãi xe có tệp yaml riêng.
+    for ten, test in (("data.yaml", "test"), (f"{BAI_XE}.yaml", BAI_XE)):
+        (ra / ten).write_text(
+            f'path: "{ra.resolve().as_posix()}"\ntrain: images/train\nval: images/val\ntest: images/{test}\nnames:\n  0: bien_so\n',
+            encoding="utf-8",
+        )
+    return ra / "data.yaml"
 
 
 def bang_thong_ke(ds: list[Anh]) -> pd.DataFrame:
     dong = []
-    for tap in TAP:
+    for tap in (*TAP, BAI_XE):
         anh = [a for a in ds if a.tap == tap]
+        if not anh:
+            continue
         dai = sum(la_bien_dai(h, a.rong, a.cao) for a in anh for h in a.hop)
         tong = sum(len(a.hop) for a in anh)
         dong.append(
@@ -321,29 +356,18 @@ def ve_mau(ds: list[Anh], tep: Path, so_anh: int = 24, seed: int = 0) -> None:
     plt.close(hinh)
 
 
-def tim_nguon(nguon: str | None) -> Path:
-    if nguon:
-        p = Path(nguon)
-        if not p.is_dir():
-            raise FileNotFoundError(f"Không có thư mục {p}")
-        return p
-    # Trên Kaggle, kagglehub gắn thẳng bộ ảnh vào notebook, không tải lại.
-    import kagglehub
-
-    return Path(kagglehub.dataset_download(BO_KAGGLE))
-
-
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--nguon", help=f"thư mục bộ ảnh, bỏ trống thì lấy {BO_KAGGLE} qua kagglehub")
+    ap.add_argument("--them", nargs="*", metavar="THƯ_MỤC", help=f"thêm ảnh bãi xe, không ghi thư mục thì tải {' và '.join(BO_THEM)}")
     ap.add_argument("--ra", type=Path, default=Path("du_lieu/chia"), help="nơi ghi bộ đã chia")
     ap.add_argument("--bao-cao", type=Path, default=Path("ket_qua/du_lieu"), help="nơi ghi bảng và ảnh soát nhãn")
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--chep", action="store_true", help="chép ảnh thay vì tạo liên kết (dùng trên Windows)")
+    ap.add_argument("--chep", action="store_true", help="chép ảnh thay vì tạo liên kết")
     args = ap.parse_args()
 
-    nguon = tim_nguon(args.nguon)
-    tat_ca = doc_bo_anh(nguon)
+    cac_nguon = [tim_nguon(args.nguon, BO_KAGGLE)]
+    tat_ca = doc_bo_anh(cac_nguon[0])
     dung = [a for a in tat_ca if a.dung_duoc]
     if not dung:
         raise SystemExit("Không còn ảnh nào dùng được, xem lại đường dẫn và nhãn.")
@@ -351,13 +375,24 @@ def main() -> None:
     so_nhom = gom_nhom(dung)
     ro_ri = ro_ri_tap_goc(dung)
     chia_tap(dung, seed=args.seed)
+    if args.them is not None:
+        for thu_muc in args.them or [None] * len(BO_THEM):
+            bo = BO_THEM[len(cac_nguon) - 1] if thu_muc is None else ""
+            cac_nguon.append(tim_nguon(thu_muc, bo))
+            them = doc_bo_anh(cac_nguon[-1], SO_LOP_THEM)
+            chia_them(them)
+            tat_ca += them
+        dung = [a for a in tat_ca if a.dung_duoc]
 
     args.bao_cao.mkdir(parents=True, exist_ok=True)
-    loi = [{"anh": a.duong_dan.relative_to(nguon), "loi": x, "bi_loai": not a.dung_duoc} for a in tat_ca for x in a.loi]
+    def ten(a: Anh) -> Path:
+        return next(a.duong_dan.relative_to(n) for n in cac_nguon if a.duong_dan.is_relative_to(n))
+
+    loi = [{"anh": ten(a), "loi": x, "bi_loai": not a.dung_duoc} for a in tat_ca for x in a.loi]
     pd.DataFrame(loi, columns=["anh", "loi", "bi_loai"]).to_csv(args.bao_cao / "loi_nhan.csv", index=False)
     pd.DataFrame(
         [
-            {"anh": a.duong_dan.relative_to(nguon), "nhom": a.nhom, "tap_goc": a.tap_goc, "tap": a.tap or "bo", "loai": a.loai}
+            {"anh": ten(a), "nhom": a.nhom, "tap_goc": a.tap_goc, "tap": a.tap or "bo", "loai": a.loai}
             for a in dung
         ]
     ).to_csv(args.bao_cao / "chia_tap.csv", index=False)
@@ -366,9 +401,9 @@ def main() -> None:
     ve_mau(dung, args.bao_cao / "soat_nhan.png", seed=args.seed)
     yaml = ghi_bo_chia(dung, args.ra, chep=args.chep)
 
-    print(f"Nguồn: {nguon}")
+    print("Nguồn:", *cac_nguon)
     print(f"{len(tat_ca)} ảnh, loại {len(tat_ca) - len(dung)} ảnh, {len(loi)} lỗi nhãn (xem loi_nhan.csv)")
-    print(f"{so_nhom} nhóm ảnh gốc; cách chia có sẵn có {ro_ri} nhóm nằm ở nhiều tập")
+    print(f"Bộ đầu có {so_nhom} nhóm ảnh gốc; cách chia có sẵn có {ro_ri} nhóm nằm ở nhiều tập")
     print(f"Bỏ {sum(not a.tap for a in dung)} bản tăng cường khỏi val/test\n")
     print(bang.to_string(index=False))
     print(f"\nĐã ghi {yaml}")

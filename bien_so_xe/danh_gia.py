@@ -2,6 +2,7 @@
 
 Chạy:
     python danh_gia.py --model ket_qua/tim_bien/weights/best.pt
+    python danh_gia.py --model ket_qua/tim_bien/weights/best.pt --tap bai_xe
 """
 
 from __future__ import annotations
@@ -54,24 +55,26 @@ def main() -> None:
     ap.add_argument("--conf", type=float, default=0.25)
     ap.add_argument("--imgsz", type=int, default=640)
     ap.add_argument("--device", default=None)
-    ap.add_argument("--ra", type=Path, default=Path("ket_qua/danh_gia"))
+    ap.add_argument("--tap", choices=("test", "bai_xe"), default="test")
+    ap.add_argument("--ra", type=Path, help="mặc định ket_qua/danh_gia/<tập>")
     args = ap.parse_args()
+    args.ra = args.ra or Path("ket_qua/danh_gia") / args.tap
     args.ra.mkdir(parents=True, exist_ok=True)
 
     model = YOLO(args.model)
     do = model.val(
-        data=str(args.data.resolve()), split="test", imgsz=args.imgsz, device=args.device,
+        data=str((args.data if args.tap == "test" else args.data.with_name(f"{args.tap}.yaml")).resolve()), split="test", imgsz=args.imgsz, device=args.device,
         project=str(args.ra.resolve()), name="val", exist_ok=True,
     )
 
     goc = args.data.parent
     dong, sot = [], []
     thua = 0
-    tep_anh = sorted(p for p in (goc / "images/test").iterdir() if p.suffix.lower() in DUOI_ANH)
+    tep_anh = sorted(p for p in (goc / "images" / args.tap).iterdir() if p.suffix.lower() in DUOI_ANH)
     for tep in tep_anh:
         kq = model.predict(str(tep), conf=args.conf, imgsz=args.imgsz, device=args.device, verbose=False)[0]
         cao, rong = kq.orig_shape
-        hop, _ = doc_nhan((goc / "labels/test" / f"{tep.stem}.txt").read_text(encoding="utf-8"))
+        hop, _ = doc_nhan((goc / "labels" / args.tap / f"{tep.stem}.txt").read_text(encoding="utf-8"))
         that = np.array(
             [[(x - w / 2) * rong, (y - h / 2) * cao, (x + w / 2) * rong, (y + h / 2) * cao] for x, y, w, h in hop]
         ).reshape(-1, 4)
@@ -108,7 +111,7 @@ def main() -> None:
         hinh.savefig(args.ra / "bien_bi_sot.png", dpi=110)
         plt.close(hinh)
 
-    print("\nTập test:")
+    print(f"\nTập {args.tap}:")
     print(tong.round(4).to_string(index=False))
     print(f"\nỞ conf = {args.conf}, IoU = 0.5: sót {(~chi_tiet['tim_thay'].astype(bool)).sum()} biển, thừa {thua} hộp trên {len(tep_anh)} ảnh")
     print(theo_loai.to_string(index=False))

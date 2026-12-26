@@ -1,0 +1,317 @@
+"""Train mô hình đọc ký tự trên biển số.
+
+Chạy:
+    python train_doc.py                    # tải bộ ảnh qua kagglehub rồi train
+    python train_doc.py --nguon <thư mục>  # dùng bộ ảnh đã tải
+"""
+
+from __future__ import annotations
+
+import argparse
+import random
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pandas as pd
+import torch
+from torch import nn
+from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
+
+from doc_bien import SO_O, DocBien, chon_may, chuan_hoa, khoang_cach, ma_hoa, nap, thanh_tensor, them_le, ve_co_chuan
+from du_lieu import doc_anh
+from tim_nguon import tim_nguon
+
+CONF_KHO = 0.7
+BO_KAGGLE = "topkek69/vietnamese-license-plate-ocr"
+
+
+def doc_bang(nguon: Path) -> pd.DataFrame:
+    """Gộp hai bảng nhãn. Tên car_, mb_ là ảnh chụp thật, còn lại là biển dựng."""
+    bang = []
+    for tep, thu_muc in (("crop_labels.csv", "cropped"), ("gen_labels.csv", "generated")):
+        goc = next(iter(nguon.rglob(tep)), None)
+        if goc is None:
+            raise FileNotFoundError(f"Không thấy {tep} trong {nguon}")
+        b = pd.read_csv(goc, encoding="utf-8-sig", dtype=str)
+        b["tep"] = [goc.parent.parent / thu_muc / t for t in b["Name"]]
+        b["that"] = b["Name"].str.startswith(("car_", "mb_"))
+        bang.append(b)
+    b = pd.concat(bang, ignore_index=True)
+    b["chu"] = b["Label"].map(chuan_hoa)
+    return b[b["chu"].str.len().between(6, SO_O)].reset_index(drop=True)
+
+
+def chia(b: pd.DataFrame, seed: int = 0) -> pd.Series:
+    """Val và test chỉ lấy biển thật. Một biển số chỉ nằm ở một tập, kể cả bản dựng."""
+    tap = pd.Series("train", index=b.index)
+    rng = random.Random(seed)
+    for dau in ("car_", "mb_"):
+        so = sorted(set(b.loc[b["Name"].str.startswith(dau), "chu"]))
+        rng.shuffle(so)
+        n = len(so)
+        for ten, nhom in (("val", so[: n * 15 // 100]), ("test", so[n * 15 // 100 : n * 40 // 100])):
+            trung = b["chu"].isin(nhom)
+            tap[trung & b["that"]] = ten
+            tap[trung & ~b["that"]] = "bo"
+    return tap
+
+
+def doc_them(tep: Path, cam: set[str]) -> pd.DataFrame:
+    """Nhãn từ gan_nhan_them.py. Bỏ biển số đã có trong val, test."""
+    b = pd.read_csv(tep, dtype=str, keep_default_na=False)
+    b["Name"], b["tep"] = b["tep"], [tep.parent / t for t in b["tep"]]
+    b["chu"], b["that"], b["tap"] = b["chu"].map(chuan_hoa), True, "train"
+    return b[b["chu"].str.len().between(6, SO_O) & ~b["chu"].isin(cam)]
+
+
+def bien_doi(anh: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Giả lập biển chụp nghiêng, cắt lệch, mờ, nhỏ, thiếu sáng."""
+    h, w = anh.shape[:2]
+    # Xoay và làm xiên bốn góc, rồi cắt theo khung chữ nhật bao ngoài như mô hình tìm biển vẫn làm.
+    vuong = w < 2 * h  # biển xe máy hay bị chụp nghiêng và xiên hơn biển dài
+    t = np.deg2rad(np.clip(rng.normal(0, 12 if vuong else 6), -35, 35))
+    xien = rng.normal(0, 0.25 if vuong else 0.12)
+    if vuong and rng.random() < 0.5:  # đứng lệch hẳn sang bên thì biển hẹp lại
+        anh = cv2.resize(anh, (max(12, int(w * rng.uniform(0.5, 1))), h), interpolation=cv2.INTER_AREA)
+        w = anh.shape[1]
+    goc = np.array([[0, 0], [w, 0], [w, h], [0, h]], float) + rng.uniform(-0.05, 0.05, (4, 2)) * [w, h]
+    goc = goc @ np.array([[1, xien], [0, 1]]) @ np.array([[np.cos(t), np.sin(t)], [-np.sin(t), np.cos(t)]])
+    nho, lon = goc.min(axis=0), goc.max(axis=0)
+    # Âm là cắt hụt, dương là lấy dư.
+    nho, lon = nho - rng.uniform(-0.03, 0.12, 2) * (lon - nho), lon + rng.uniform(-0.03, 0.12, 2) * (lon - nho)
+    ti_le = min(1.0, 240 / max(lon - nho))
+    co = np.maximum(np.ceil((lon - nho) * ti_le), 12).astype(int)
+    m = cv2.getPerspectiveTransform(
+        np.float32([[0, 0], [w, 0], [w, h], [0, h]]), ((goc - nho) * ti_le).astype(np.float32)
+    )
+    vien = cv2.BORDER_REPLICATE if rng.random() < 0.5 else cv2.BORDER_CONSTANT
+    anh = cv2.warpPerspective(anh, m, co.tolist(), borderMode=vien, borderValue=int(rng.integers(0, 256)))
+    if rng.random() < 0.4:
+        cao = int(rng.integers(16, 48))
+        if cao < co[1]:
+            anh = cv2.resize(anh, (max(12, int(co[0] * cao / co[1])), cao), interpolation=cv2.INTER_AREA)
+    anh = ve_co_chuan(anh).astype(np.float32)
+    if rng.random() < 0.3:
+        n = int(rng.integers(2, 5)) * 2 - 1
+        nhan = np.zeros((n, n), np.float32)
+        nhan[n // 2] = 1 / n
+        m = cv2.getRotationMatrix2D((n // 2, n // 2), rng.uniform(0, 180), 1)
+        nhan = cv2.warpAffine(nhan, m, (n, n))
+        anh = cv2.filter2D(anh, -1, nhan / max(nhan.sum(), 1e-3))
+    if rng.random() < 0.3:  # bóng đổ một phần biển
+        x = np.linspace(-1, 1, anh.shape[1]) * rng.uniform(-1, 1) + np.linspace(-1, 1, anh.shape[0])[:, None] * rng.uniform(-1, 1)
+        anh *= 1 - rng.uniform(0.2, 0.6) * (x > rng.uniform(-0.6, 0.6))
+    anh = (anh - 128) * rng.uniform(0.5, 1.2) + 128 + rng.uniform(-40, 40) + rng.normal(0, rng.uniform(0, 10), anh.shape)
+    return np.clip(anh, 0, 255).astype(np.uint8)
+
+
+def tach_chu(anh: np.ndarray, so_chu: int) -> list[tuple[int, int, int, int]] | None:
+    """Khung từng ký tự (x, y, w, h) trên biển dựng sẵn, đọc từ trái sang phải, trên xuống dưới."""
+    cao, rong = anh.shape
+    mot_dong = rong > 3 * cao
+    _, nhi_phan = cv2.threshold(anh, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    if nhi_phan.mean() > 127:  # chữ tối trên nền sáng
+        nhi_phan = 255 - nhi_phan
+    khung = [tuple(map(int, k[:4])) for k in cv2.connectedComponentsWithStats(nhi_phan)[2][1:]]
+    khung = [k for k in khung if (0.5 if mot_dong else 0.28) * cao < k[3] < 0.85 * cao and k[2] < 0.3 * rong]
+    if len(khung) != so_chu:
+        return None
+    return sorted(khung, key=lambda k: (not mot_dong and k[1] + k[3] / 2 > cao / 2, k[0]))
+
+
+class KhoChu:
+    """Ký tự cắt từ biển dựng sẵn, dùng để đổi biển này thành biển khác.
+
+    Bộ ảnh có rất ít sê-ri hai chữ cái như 29-AC và ít chữ S, U, X, Y nên cần thêm.
+    """
+
+    CHU_CAI = "ABCDEFGHKLMNPRSTUVXYZĐ"
+
+    def __init__(self, anh: list[np.ndarray], chu: list[str]):
+        self.khung = [tach_chu(a, len(c)) for a, c in zip(anh, chu)]
+        self.mau: dict[str, list[np.ndarray]] = {}
+        for a, c, khung in zip(anh, chu, self.khung):
+            nen, muc = self._nen_va_chu(a, khung) if khung else (0, 0)
+            for ky_tu, (x, y, w, h) in zip(c, khung or []):
+                kho = self.mau.setdefault(ky_tu, [])
+                if len(kho) < 40:
+                    kho.append(np.clip((a[y : y + h, x : x + w] - nen) / (muc - nen), 0, 1).astype(np.float32))
+
+    @staticmethod
+    def _nen_va_chu(anh: np.ndarray, khung) -> tuple[float, float]:
+        nen = float(np.median(anh))
+        o = np.concatenate([anh[y : y + h, x : x + w].ravel() for x, y, w, h in khung]).astype(float)
+        return nen, float(o[np.abs(o - nen).argmax()])
+
+    def doi(self, i: int, anh: np.ndarray, chu: str, rng: np.random.Generator) -> tuple[np.ndarray, str]:
+        khung = self.khung[i]
+        if khung is None:
+            return anh, chu
+        nen, muc = self._nen_va_chu(anh, khung)
+        cai = [c for c in self.CHU_CAI if c in self.mau]
+        # 29-A1 234.56 có thể thành 29-AB 234.56.
+        them_chu = len(chu) == 9 and chu[2].isalpha() and chu[3].isdigit() and rng.random() < 0.4
+        moi, ra = "", anh.copy()
+        for x, y, w, h in khung:
+            ra[y - 1 : y + h + 1, max(0, x - 2) : x + w + 2] = nen
+        for j, (c, (x, y, w, h)) in enumerate(zip(chu, khung)):
+            la_chu = c.isalpha() or (them_chu and j == 3)
+            m = str(rng.choice(cai if la_chu else list("123456789" if j == 0 else "0123456789")))
+            o = self.mau[m][rng.integers(len(self.mau[m]))]
+            rong = w
+            if m == "1" != c:  # số 1 hẹp hơn hẳn các ký tự khác
+                rong = w // 2
+            elif c == "1" != m:
+                rong = min(w + 4, o.shape[1] * h // o.shape[0])
+            x = min(max(0, x + (w - rong) // 2), anh.shape[1] - rong)
+            ra[y : y + h, x : x + rong] = nen + cv2.resize(o, (rong, h), interpolation=cv2.INTER_AREA) * (muc - nen)
+            moi += m
+        return ra, moi
+
+
+class BoBien(Dataset):
+    def __init__(self, b: pd.DataFrame, tang_cuong: bool):
+        self.anh = [cv2.cvtColor(doc_anh(t), cv2.COLOR_BGR2GRAY) for t in b["tep"]]
+        self.chu = list(b["chu"])
+        self.tang_cuong = tang_cuong
+        if tang_cuong:
+            dung = [t.parent.name == "generated" for t in b["tep"]]
+            self.vi_tri = np.cumsum(dung) - 1
+            self.dung = dung
+            self.kho = KhoChu([a for a, d in zip(self.anh, dung) if d], [c for c, d in zip(self.chu, dung) if d])
+
+    def __len__(self) -> int:
+        return len(self.anh)
+
+    def __getitem__(self, i: int):
+        anh, chu = self.anh[i], self.chu[i]
+        if self.tang_cuong:
+            rng = np.random.default_rng(torch.randint(2**31, ()).item())
+            if self.dung[i] and rng.random() < 0.8:
+                anh, chu = self.kho.doi(self.vi_tri[i], anh, chu, rng)
+            anh = bien_doi(anh, rng)
+        else:
+            anh = them_le(anh)
+        return ve_co_chuan(anh), torch.tensor(ma_hoa(chu))
+
+
+def tan_suat(chu: pd.Series, that: np.ndarray) -> np.ndarray:
+    """Dạng ít gặp như 29V 1910 hay 49019BD và chữ cái ít gặp được gặp nhiều hơn, còn biển thật chiếm một nửa mỗi epoch.
+
+    Bộ ảnh có số biển sê-ri M gấp hơn ba lần sê-ri N, để nguyên thì mô hình hay đọc N thành M.
+    """
+    dang = chu.str.replace(r"\d", "0", regex=True).str.replace(r"[^0]", "A", regex=True)
+    chu_cai = chu.str.extract(r"^\d\d([^\d])", expand=False).fillna("")
+    trong_so = np.ones(len(chu))
+    for cot in (dang, chu_cai):
+        dem = cot.groupby([that, cot]).transform("size")
+        trong_so *= np.sqrt(dem.groupby(that).transform("max") / dem).clip(upper=4).to_numpy()
+    for nhom in (that, ~that):
+        trong_so[nhom] /= trong_so[nhom].sum()
+    return trong_so
+
+
+def gop(ds):
+    return thanh_tensor([a for a, _ in ds]), torch.stack([m for _, m in ds])
+
+
+@torch.no_grad()
+def dung_ca_bien(model: DocBien, bo: BoBien, device: str) -> float:
+    model.eval()
+    dung = 0
+    for x, y in DataLoader(bo, 256, collate_fn=gop):
+        dung += int((model(x.to(device)).argmax(-1).cpu() == y).all(1).sum())
+    return dung / len(bo)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--nguon", help=f"bỏ trống thì lấy {BO_KAGGLE} qua kagglehub")
+    ap.add_argument("--them", type=Path, help="nhan.csv của gan_nhan_them.py")
+    ap.add_argument("--tu", type=Path, help="train tiếp từ mô hình đã có")
+    ap.add_argument("--epochs", type=int, default=40)
+    ap.add_argument("--batch", type=int, default=128)
+    ap.add_argument("--device", default=None)
+    ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument("--ra", type=Path, default=Path("ket_qua/doc_bien"))
+    args = ap.parse_args()
+    args.device = chon_may(args.device)
+
+    torch.manual_seed(0)
+    b = doc_bang(tim_nguon(args.nguon, BO_KAGGLE))
+    b["tap"] = chia(b)
+    if args.them:
+        b = pd.concat([b, doc_them(args.them, set(b.loc[b["tap"].isin(["val", "test"]), "chu"]))], ignore_index=True)
+    args.ra.mkdir(parents=True, exist_ok=True)
+    b[b["that"]][["Name", "chu", "tap"]].to_csv(args.ra / "chia_tap.csv", index=False)
+    print(b.groupby(["tap", "that"]).size().to_string(), "\n")
+
+    phan = {t: b[b["tap"] == t] for t in ("train", "val")}
+    train, val = BoBien(phan["train"], True), BoBien(phan["val"], False)
+    trong_so = tan_suat(phan["train"]["chu"], phan["train"]["that"].to_numpy())
+    if args.tu:  # biển thật mà mô hình cũ còn đọc sai hoặc chưa chắc thì cho gặp gấp ba
+        doc = nap(args.tu, args.device).doc([them_le(a) for a, t in zip(train.anh, phan["train"]["that"]) if t])
+        that = np.flatnonzero(phan["train"]["that"])
+        kho = [i for i, (chu, conf) in zip(that, doc) if chu != train.chu[i] or conf < CONF_KHO]
+        trong_so[kho] *= 3
+        print(f"{len(kho)}/{len(that)} biển thật còn khó", flush=True)
+    lay = WeightedRandomSampler(torch.from_numpy(trong_so), len(train))
+    tai = DataLoader(train, args.batch, sampler=lay, num_workers=args.workers, collate_fn=gop,
+                     drop_last=True, persistent_workers=args.workers > 0)
+
+    model = (nap(args.tu, args.device) if args.tu else DocBien()).to(args.device)
+    lr = 1e-3 if args.tu else 2e-3
+    toi_uu = torch.optim.AdamW(model.parameters(), lr, weight_decay=0.01)
+    lich = torch.optim.lr_scheduler.OneCycleLR(toi_uu, lr, total_steps=args.epochs * len(tai), pct_start=0.15)
+    mat_mat = nn.CrossEntropyLoss(label_smoothing=0.05)
+    tot_nhat, nhat_ky = -1.0, []
+    if args.tu:  # train thêm mà không hơn thì vẫn giữ mô hình cũ
+        cu = {k: v.clone() for k, v in model.state_dict().items()}
+        tot_nhat = dung_ca_bien(model, val, args.device)
+        torch.save(model.state_dict(), args.ra / "doc_bien.pt")
+        print(f"trước khi train thêm: val đúng cả biển {100 * tot_nhat:.1f}%")
+    for ep in range(1, args.epochs + 1):
+        model.train()
+        tong = 0.0
+        for x, y in tai:
+            x, y = x.to(args.device), y.to(args.device)
+            loss = mat_mat(model(x).flatten(0, 1), y.flatten())
+            toi_uu.zero_grad()
+            loss.backward()
+            nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            toi_uu.step()
+            lich.step()
+            tong += loss.item()
+        diem = dung_ca_bien(model, val, args.device)
+        nhat_ky.append({"epoch": ep, "loss": tong / len(tai), "val_dung_ca_bien": diem})
+        pd.DataFrame(nhat_ky).to_csv(args.ra / "nhat_ky.csv", index=False)
+        if diem >= tot_nhat:
+            tot_nhat = diem
+            torch.save(model.state_dict(), args.ra / "doc_bien.pt")
+        print(f"epoch {ep:3d}  loss {tong / len(tai):.3f}  val đúng cả biển {100 * diem:.1f}%", flush=True)
+
+    model = nap(args.ra / "doc_bien.pt", args.device)
+    if args.tu:
+        # Pha trọng số với mô hình cũ: học thêm biển mới mà không quên biển cũ.
+        moi = {k: v.clone() for k, v in model.state_dict().items()}
+        model.load_state_dict({k: v * 0.7 + cu[k] * 0.3 if v.is_floating_point() else v for k, v in moi.items()})
+        diem = dung_ca_bien(model, val, args.device)
+        print(f"pha 0.7 mới + 0.3 cũ: val đúng cả biển {100 * diem:.1f}%")
+        if diem >= tot_nhat:
+            torch.save(model.state_dict(), args.ra / "doc_bien.pt")
+        else:
+            model.load_state_dict(moi)
+
+    test = b[b["tap"] == "test"].copy()
+    doc = model.doc([them_le(doc_anh(t)) for t in test["tep"]])
+    test["doc"], test["conf"] = [d[0] for d in doc], [round(d[1], 3) for d in doc]
+    test["sai"] = [khoang_cach(d, c) for d, c in zip(test["doc"], test["chu"])]
+    test[["Name", "chu", "doc", "conf", "sai"]].to_csv(args.ra / "test.csv", index=False)
+    print("\nTập test (biển thật):")
+    for ten, t in (("ô tô", test[test["Name"].str.startswith("car_")]), ("xe máy", test[test["Name"].str.startswith("mb_")]), ("tất cả", test)):
+        print(f"  {ten}: đúng cả biển {(t['sai'] == 0).sum()}/{len(t)} ({100 * (t['sai'] == 0).mean():.1f}%), CER {100 * t['sai'].sum() / t['chu'].str.len().sum():.2f}%")
+
+
+if __name__ == "__main__":
+    main()
