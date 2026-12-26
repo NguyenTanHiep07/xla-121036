@@ -10,6 +10,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import doc_bien as db
+import gan_nhan_them as gn
 import train_doc as td
 
 
@@ -31,7 +32,7 @@ def test_dung_dang(chu):
     assert db.dung_dang(chu)
 
 
-@pytest.mark.parametrize("chu", ["", "BOE90955", "30F112", "3F11292", "30F1129A", "01A77690"])
+@pytest.mark.parametrize("chu", ["", "BOE90955", "30F112", "3F11292", "30F1129A", "01A77690", "13A77690"])
 def test_sai_dang(chu):
     assert not db.dung_dang(chu)
 
@@ -91,7 +92,7 @@ def test_doi_chu_giu_dung_dang_bien():
     rng = np.random.default_rng(0)
     for _ in range(20):
         moi, nhan = kho.doi(0, anh[0], chu[0], rng)
-        assert db.dung_dang(nhan) and nhan[2] in "FKH"
+        assert db.DANG_BIEN.fullmatch(nhan) and nhan[2] in "FKH"
         assert moi.shape == anh[0].shape
     assert (anh[0] == bien_gia(chu[0])).all()
 
@@ -114,3 +115,20 @@ def test_them_le_giu_anh_o_giua():
     ra = db.them_le(anh)
     assert ra.shape == (112, 224)
     assert (ra[6:-6, 12:-12] == anh).all()
+
+
+def test_bo_phieu_gan_nhan():
+    def nhom(*ds):
+        return pd.DataFrame(ds, columns=["chu", "conf"])
+
+    assert gn.bo_phieu(nhom(("30F11292", 0.95), ("30F11292", 0.7), ("80F11292", 0.6))) == "30F11292"
+    assert gn.bo_phieu(nhom(("30F11292", 0.7), ("30F11292", 0.6))) == ""  # chưa đủ chắc
+    assert gn.bo_phieu(nhom(("3F1129", 0.95), ("3F1129", 0.95))) == ""  # sai dạng biển
+
+
+def test_nhan_them_khong_lot_vao_val_test(tmp_path):
+    tep = tmp_path / "nhan.csv"
+    tep.write_text("tep,chu,rong,conf\nanh/a.png,30F11292,50,0.9\nanh/b.png,51K82602,50,0.9\n", encoding="utf-8")
+    b = td.doc_them(tep, {"30F11292"})
+    assert list(b["chu"]) == ["51K82602"] and (b["tap"] == "train").all()
+    assert b["tep"].iloc[0] == tmp_path / "anh/b.png"

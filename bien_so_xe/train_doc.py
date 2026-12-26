@@ -18,7 +18,8 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
 
-from doc_bien import SO_O, DocBien, chuan_hoa, ma_hoa, nap, thanh_tensor, them_le, ve_co_chuan
+from doc_bien import SO_O, DocBien, chuan_hoa, khoang_cach, ma_hoa, nap, thanh_tensor, them_le, ve_co_chuan
+from du_lieu import doc_anh
 from tim_nguon import tim_nguon
 
 BO_KAGGLE = "topkek69/vietnamese-license-plate-ocr"
@@ -53,6 +54,14 @@ def chia(b: pd.DataFrame, seed: int = 0) -> pd.Series:
             tap[trung & b["that"]] = ten
             tap[trung & ~b["that"]] = "bo"
     return tap
+
+
+def doc_them(tep: Path, cam: set[str]) -> pd.DataFrame:
+    """Nhãn từ gan_nhan_them.py. Bỏ biển số đã có trong val, test."""
+    b = pd.read_csv(tep, dtype=str, keep_default_na=False)
+    b["Name"], b["tep"] = b["tep"], [tep.parent / t for t in b["tep"]]
+    b["chu"], b["that"], b["tap"] = b["chu"].map(chuan_hoa), True, "train"
+    return b[b["chu"].str.len().between(6, SO_O) & ~b["chu"].isin(cam)]
 
 
 def bien_doi(anh: np.ndarray, rng: np.random.Generator) -> np.ndarray:
@@ -162,7 +171,7 @@ class KhoChu:
 
 class BoBien(Dataset):
     def __init__(self, b: pd.DataFrame, tang_cuong: bool):
-        self.anh = [cv2.imread(str(t), cv2.IMREAD_GRAYSCALE) for t in b["tep"]]
+        self.anh = [cv2.cvtColor(doc_anh(t), cv2.COLOR_BGR2GRAY) for t in b["tep"]]
         self.chu = list(b["chu"])
         self.tang_cuong = tang_cuong
         if tang_cuong:
@@ -202,6 +211,8 @@ def dung_ca_bien(model: DocBien, bo: BoBien, device: str) -> float:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--nguon", help=f"bỏ trống thì lấy {BO_KAGGLE} qua kagglehub")
+    ap.add_argument("--them", type=Path, help="nhan.csv của gan_nhan_them.py")
+    ap.add_argument("--tu", type=Path, help="train tiếp từ mô hình đã có")
     ap.add_argument("--epochs", type=int, default=40)
     ap.add_argument("--batch", type=int, default=128)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
@@ -212,24 +223,32 @@ def main() -> None:
     torch.manual_seed(0)
     b = doc_bang(tim_nguon(args.nguon, BO_KAGGLE))
     b["tap"] = chia(b)
+    if args.them:
+        b = pd.concat([b, doc_them(args.them, set(b.loc[b["tap"].isin(["val", "test"]), "chu"]))], ignore_index=True)
     args.ra.mkdir(parents=True, exist_ok=True)
     b[b["that"]][["Name", "chu", "tap"]].to_csv(args.ra / "chia_tap.csv", index=False)
     print(b.groupby(["tap", "that"]).size().to_string(), "\n")
 
     phan = {t: b[b["tap"] == t] for t in ("train", "val")}
     train, val = BoBien(phan["train"], True), BoBien(phan["val"], False)
-    # Biển thật ít hơn nhiều, tăng tần suất để chiếm khoảng một phần ba mỗi epoch.
+    # Biển thật ít hơn nhiều, tăng tần suất để chiếm một nửa mỗi epoch.
     that = phan["train"]["that"].to_numpy()
-    trong_so = np.where(that, 0.5 * (~that).sum() / that.sum(), 1.0)
+    trong_so = np.where(that, (~that).sum() / that.sum(), 1.0)
     lay = WeightedRandomSampler(torch.from_numpy(trong_so), len(train))
     tai = DataLoader(train, args.batch, sampler=lay, num_workers=args.workers, collate_fn=gop,
                      drop_last=True, persistent_workers=args.workers > 0)
 
-    model = DocBien().to(args.device)
-    toi_uu = torch.optim.AdamW(model.parameters(), 2e-3, weight_decay=0.01)
-    lich = torch.optim.lr_scheduler.OneCycleLR(toi_uu, 2e-3, total_steps=args.epochs * len(tai), pct_start=0.15)
+    model = (nap(args.tu, args.device) if args.tu else DocBien()).to(args.device)
+    lr = 1e-3 if args.tu else 2e-3
+    toi_uu = torch.optim.AdamW(model.parameters(), lr, weight_decay=0.01)
+    lich = torch.optim.lr_scheduler.OneCycleLR(toi_uu, lr, total_steps=args.epochs * len(tai), pct_start=0.15)
     mat_mat = nn.CrossEntropyLoss(label_smoothing=0.05)
     tot_nhat, nhat_ky = -1.0, []
+    if args.tu:  # train thêm mà không hơn thì vẫn giữ mô hình cũ
+        cu = {k: v.clone() for k, v in model.state_dict().items()}
+        tot_nhat = dung_ca_bien(model, val, args.device)
+        torch.save(model.state_dict(), args.ra / "doc_bien.pt")
+        print(f"trước khi train thêm: val đúng cả biển {100 * tot_nhat:.1f}%")
     for ep in range(1, args.epochs + 1):
         model.train()
         tong = 0.0
@@ -250,26 +269,26 @@ def main() -> None:
             torch.save(model.state_dict(), args.ra / "doc_bien.pt")
         print(f"epoch {ep:3d}  loss {tong / len(tai):.3f}  val đúng cả biển {100 * diem:.1f}%", flush=True)
 
-    test = b[b["tap"] == "test"].copy()
     model = nap(args.ra / "doc_bien.pt", args.device)
-    doc = model.doc([them_le(cv2.imread(str(t))) for t in test["tep"]])
+    if args.tu:
+        # Pha trọng số với mô hình cũ: học thêm biển mới mà không quên biển cũ.
+        moi = model.state_dict()
+        model.load_state_dict({k: v * 0.7 + cu[k] * 0.3 if v.is_floating_point() else v for k, v in moi.items()})
+        diem = dung_ca_bien(model, val, args.device)
+        print(f"pha 0.7 mới + 0.3 cũ: val đúng cả biển {100 * diem:.1f}%")
+        if diem >= tot_nhat:
+            torch.save(model.state_dict(), args.ra / "doc_bien.pt")
+        else:
+            model.load_state_dict(moi)
+
+    test = b[b["tap"] == "test"].copy()
+    doc = model.doc([them_le(doc_anh(t)) for t in test["tep"]])
     test["doc"], test["conf"] = [d[0] for d in doc], [round(d[1], 3) for d in doc]
     test["sai"] = [khoang_cach(d, c) for d, c in zip(test["doc"], test["chu"])]
     test[["Name", "chu", "doc", "conf", "sai"]].to_csv(args.ra / "test.csv", index=False)
     print("\nTập test (biển thật):")
     for ten, t in (("ô tô", test[test["Name"].str.startswith("car_")]), ("xe máy", test[test["Name"].str.startswith("mb_")]), ("tất cả", test)):
         print(f"  {ten}: đúng cả biển {(t['sai'] == 0).sum()}/{len(t)} ({100 * (t['sai'] == 0).mean():.1f}%), CER {100 * t['sai'].sum() / t['chu'].str.len().sum():.2f}%")
-
-
-def khoang_cach(a: str, b: str) -> int:
-    """Levenshtein, như metrics.py của đồ án OCR."""
-    truoc = list(range(len(b) + 1))
-    for i, x in enumerate(a, 1):
-        nay = [i]
-        for j, y in enumerate(b, 1):
-            nay.append(min(truoc[j] + 1, nay[j - 1] + 1, truoc[j - 1] + (x != y)))
-        truoc = nay
-    return truoc[-1]
 
 
 if __name__ == "__main__":

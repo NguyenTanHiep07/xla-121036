@@ -9,11 +9,11 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-import cv2
 import numpy as np
 import pandas as pd
 
 from danh_gia import ghep
+from du_lieu import doc_anh, ghi_anh
 from nhan_bien import NhanBien, ve
 from tao_anh_ngoai_xe import doc_tap
 
@@ -26,6 +26,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", type=Path, required=True)
     ap.add_argument("--model-xe", default="yolo26m.pt")
+    ap.add_argument("--model-nen", type=Path, help="mô hình của train_nen.py, bỏ trống thì không dùng")
     ap.add_argument("--data", type=Path, default=Path("du_lieu/chia/data.yaml"))
     ap.add_argument("--ngoai-xe", type=Path, default=Path("du_lieu/ngoai_xe"))
     ap.add_argument("--tap", choices=("val", "test"), default="test")
@@ -36,7 +37,7 @@ def main() -> None:
     (args.ra / "nhan_nham").mkdir(parents=True, exist_ok=True)
     for p in (args.ra / "nhan_nham").glob("*.jpg"):
         p.unlink()
-    may = NhanBien(args.model, args.model_xe, args.imgsz, args.device)
+    may = NhanBien(args.model, args.model_xe, args.imgsz, args.device, model_nen=args.model_nen)
 
     def do(anh: np.ndarray, that: np.ndarray) -> dict:
         # Chạy cả hai mô hình trên mọi ảnh để so được có và không có bước tìm xe.
@@ -60,9 +61,9 @@ def main() -> None:
         dong.append({"kieu": "tren_xe", **do(anh, that)})
     thu_muc = args.ngoai_xe / args.tap
     for r in pd.read_csv(thu_muc / "bien.csv").itertuples():
-        kq = do(cv2.imread(str(thu_muc / "images" / r.anh)), hop_xyxy([[r.x1, r.y1, r.x2, r.y2]]))
+        kq = do(doc_anh(thu_muc / "images" / r.anh), hop_xyxy([[r.x1, r.y1, r.x2, r.y2]]))
         if kq["co_tim_xe"]:
-            cv2.imwrite(str(args.ra / "nhan_nham" / r.anh), kq["_ve"]())
+            ghi_anh(args.ra / "nhan_nham" / r.anh, kq["_ve"]())
         dong.append({"kieu": r.kieu, **kq})
 
     bang = pd.DataFrame(dong).drop(columns="_ve").groupby("kieu", sort=False).sum()

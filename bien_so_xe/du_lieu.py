@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import cv2
 import matplotlib
 
 matplotlib.use("Agg")
@@ -37,6 +38,18 @@ NGUONG_BIEN_DAI = 3.0
 CANH_HASH = 16
 # Hai ảnh khác nhau không quá 20/256 bit thì coi là cùng một ảnh gốc.
 NGUONG_HASH = 20
+
+
+def doc_anh(tep: Path) -> np.ndarray | None:
+    """Như cv2.imread, nhưng đọc được cả đường dẫn có dấu tiếng Việt trên Windows."""
+    try:
+        return cv2.imdecode(np.fromfile(tep, np.uint8), cv2.IMREAD_COLOR)
+    except (OSError, cv2.error):
+        return None
+
+
+def ghi_anh(tep: Path, anh: np.ndarray) -> None:
+    cv2.imencode(tep.suffix, anh)[1].tofile(tep)
 
 
 @dataclass

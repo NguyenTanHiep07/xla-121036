@@ -1,11 +1,15 @@
+import io
 import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import nhan_bien as nb
+import tao_anh_ngoai_xe as tao
+from du_lieu import doc_anh, ghi_anh
 
 O_TO = nb.VatThe(2, 0.9, (100, 100, 500, 400))
 BIEN = (250, 320, 350, 350)
@@ -54,3 +58,57 @@ def test_khong_co_xe_thi_khong_quet_bien(monkeypatch):
     monkeypatch.setattr(may, "tim_vat_the", lambda anh: [nb.VatThe(56, 0.9, (0, 0, 50, 50))], raising=False)
     monkeypatch.setattr(may, "tim_bien", lambda anh: 1 / 0, raising=False)
     assert may(np.zeros((60, 60, 3), np.uint8))[1] == []
+
+
+def test_bo_trung_giu_hop_chac_hon():
+    ds = [((0, 0, 100, 100), 0.4, 7), ((2, 0, 100, 100), 0.9, 2), ((200, 0, 300, 100), 0.3, 2)]
+    assert [d[1] for d in nb.bo_trung(ds, 0.8)] == [0.9, 0.3]
+
+
+def test_cat_nen_che_bien_va_giu_nen():
+    anh = np.full((400, 600, 3), 50, np.uint8)
+    anh[180:220, 260:340] = 255  # biển trắng
+    for hop in ((260, 180, 340, 220), (0, 0, 80, 40), (560, 380, 600, 400)):
+        assert nb.cat_nen(anh, hop).shape == (nb.CO_NEN, nb.CO_NEN, 3)
+    o = nb.cat_nen(anh, (260, 180, 340, 220))
+    assert o.max() < 130  # không còn thấy biển trắng
+    assert (o[5, 5] == 50).all()
+
+
+def test_cat_nen_thu_nho_manh_van_dung_cho():
+    anh = np.full((3000, 4000, 3), 50, np.uint8)
+    anh[1000:1400, 1500:2300] = 255
+    assert nb.cat_nen(anh, (1500, 1000, 2300, 1400)).max() < 130
+
+
+def test_doc_ghi_anh_duong_dan_co_dau(tmp_path):
+    tep = tmp_path / "ảnh xe máy.png"
+    anh = np.random.default_rng(0).integers(0, 255, (20, 30, 3), np.uint8)
+    ghi_anh(tep, anh)
+    assert (doc_anh(tep) == anh).all()
+    (tmp_path / "hỏng.jpg").write_bytes(b"abc")
+    (tmp_path / "rỗng.jpg").write_bytes(b"")
+    assert doc_anh(tmp_path / "hỏng.jpg") is None
+    assert doc_anh(tmp_path / "rỗng.jpg") is None
+    assert doc_anh(tmp_path / "không có.jpg") is None
+
+
+def test_ve_moi_truong_hop():
+    anh = np.zeros((200, 300, 3), np.uint8)
+    xe = nb.VatThe(2, 0.9, (10, 10, 290, 190))
+    chung = {"hop": (100, 100, 160, 120), "ly_do": "", "chac": False}
+    for b in ({**chung, "xe": xe, "chu": "60MĐ12345"}, {**chung, "xe": xe, "chu": ""}, {**chung, "xe": None, "ly_do": "nam tren ghe", "chu": ""}):
+        assert nb.ve(anh, [xe], [b]).any()
+
+
+def test_tai_thieu_thi_bao_loi(tmp_path, monkeypatch):
+    class Gia(io.BytesIO):
+        headers = {"Content-Length": "10"}
+
+    monkeypatch.setattr(tao.time, "sleep", lambda _: None)
+    monkeypatch.setattr(tao.urllib.request, "urlopen", lambda *a, **k: Gia(b"abc"))
+    with pytest.raises(OSError):
+        tao.tai("http://x/a.jpg", tmp_path / "a.jpg")
+    assert not (tmp_path / "a.jpg").exists()
+    monkeypatch.setattr(tao.urllib.request, "urlopen", lambda *a, **k: Gia(b"0123456789"))
+    assert tao.tai("http://x/a.jpg", tmp_path / "a.jpg").read_bytes() == b"0123456789"

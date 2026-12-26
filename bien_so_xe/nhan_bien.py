@@ -18,7 +18,7 @@ import pandas as pd
 from ultralytics import YOLO
 
 from doc_bien import LE, dung_dang, nap
-from du_lieu import DUOI_ANH
+from du_lieu import DUOI_ANH, doc_anh, ghi_anh
 
 # Mã lớp COCO của mô hình tìm xe có sẵn.
 XE = {2: "o to", 3: "xe may", 5: "xe buyt", 7: "xe tai"}
@@ -35,7 +35,11 @@ TI_LE_DO_VAT = 0.8
 VUNG_SOI = 3
 CONF_DO_VAT_SOI = 0.2
 
-CONF_CHU = 0.75  # ký tự kém chắc nhất dưới mức này thì đánh dấu là chưa chắc
+VUNG_NEN = 4  # ô nền quanh biển, rộng gấp mấy lần cạnh dài của biển
+CO_NEN = 128
+CONF_NEN = 0.3  # xác suất nền là xe thấp hơn mức này thì loại
+
+CONF_CHU = 0.7  # ký tự kém chắc nhất dưới mức này thì đánh dấu là chưa chắc
 
 
 @dataclass
@@ -47,6 +51,20 @@ class VatThe:
 
 def dien_tich(h) -> float:
     return max(0.0, h[2] - h[0]) * max(0.0, h[3] - h[1])
+
+
+def bo_trung(ds: list, nguong: float) -> list:
+    """Bỏ hộp gần trùng hộp chắc hơn. Phần tử là (hop, conf, ...)."""
+    giu = []
+    for d in sorted(ds, key=lambda d: -d[1]):
+        for g in giu:
+            a, b = d[0], g[0]
+            giao = dien_tich((max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])))
+            if giao > nguong * (dien_tich(a) + dien_tich(b) - giao):
+                break
+        else:
+            giu.append(d)
+    return giu
 
 
 def chua_tam(ngoai, trong, noi: float = 0.0) -> bool:
@@ -90,11 +108,30 @@ def cat(anh: np.ndarray, hop) -> np.ndarray:
     return anh[max(0, int(y1 - dy)) : int(y2 + dy) + 1, max(0, int(x1 - dx)) : int(x2 + dx) + 1]
 
 
+def cat_nen(anh: np.ndarray, hop) -> np.ndarray:
+    """Ô vuông quanh biển, tô xám chính cái biển để mô hình chỉ nhìn nền."""
+    x1, y1, x2, y2 = hop
+    canh = max(VUNG_NEN * max(x2 - x1, y2 - y1), 2)
+    k = CO_NEN / canh
+    goc_x, goc_y = (x1 + x2 - canh) / 2, (y1 + y2 - canh) / 2
+    if k < 0.5:  # thu nhỏ nhiều thì phải làm mờ trước, không thì bị răng cưa
+        thu = 2 * k
+        anh = cv2.resize(anh, None, fx=thu, fy=thu, interpolation=cv2.INTER_AREA)
+        k, goc_x, goc_y = 0.5, goc_x * thu, goc_y * thu
+    m = np.float32([[k, 0, -goc_x * k], [0, k, -goc_y * k]])
+    o = cv2.warpAffine(anh, m, (CO_NEN, CO_NEN), flags=cv2.INTER_AREA, borderValue=(114, 114, 114))
+    w, h = (x2 - x1) / canh * CO_NEN * 0.55, (y2 - y1) / canh * CO_NEN * 0.55
+    c = CO_NEN / 2
+    cv2.rectangle(o, (round(c - w), round(c - h)), (round(c + w), round(c + h)), (114, 114, 114), -1)
+    return o
+
+
 class NhanBien:
-    def __init__(self, model_bien, model_xe="yolo26m.pt", imgsz: int = 640, device: str | None = None, model_doc=None):
+    def __init__(self, model_bien, model_xe="yolo26m.pt", imgsz: int = 640, device: str | None = None, model_doc=None, model_nen=None):
         self.bien = YOLO(model_bien)
         self.xe = YOLO(model_xe)
         self.doc = nap(model_doc, device) if model_doc else None
+        self.nen = YOLO(model_nen) if model_nen else None
         self.imgsz, self.device = imgsz, device
 
     def _chay(self, model: YOLO, anh: np.ndarray, **kw) -> np.ndarray:
@@ -103,11 +140,14 @@ class NhanBien:
 
     def tim_vat_the(self, anh: np.ndarray) -> list[VatThe]:
         hop = self._chay(self.xe, anh, imgsz=640, conf=min(CONF_XE, CONF_DO_VAT), classes=[*XE, *DO_VAT])
-        return [VatThe(int(h[5]), float(h[4]), tuple(map(float, h[:4]))) for h in hop]
+        ds = [(tuple(map(float, h[:4])), float(h[4]), int(h[5])) for h in hop]
+        # Một chiếc bán tải hay bị khoanh hai lần, vừa là ô tô vừa là xe tải.
+        ds = bo_trung([d for d in ds if d[2] in XE], 0.8) + [d for d in ds if d[2] in DO_VAT]
+        return [VatThe(lop, conf, hop) for hop, conf, lop in ds]
 
     def tim_bien(self, anh: np.ndarray) -> list[tuple[tuple[float, ...], float]]:
         hop = self._chay(self.bien, anh, imgsz=self.imgsz, conf=CONF_BIEN)
-        return [(tuple(map(float, h[:4])), float(h[4])) for h in hop]
+        return bo_trung([(tuple(map(float, h[:4])), float(h[4])) for h in hop], 0.5)
 
     def xet(self, anh: np.ndarray, bien, vat_the: list[VatThe]) -> tuple[VatThe | None, str]:
         """Như xe_mang_bien, thêm một lượt soi gần quanh biển để tìm bàn ghế."""
@@ -122,7 +162,13 @@ class NhanBien:
         for h in self._chay(self.xe, vung, imgsz=416, conf=CONF_DO_VAT_SOI, classes=[*DO_VAT]):
             if nam_tren(VatThe(int(h[5]), float(h[4]), tuple(map(float, h[:4]))), trong_vung, CONF_DO_VAT_SOI):
                 return None, f"nam tren {DO_VAT[int(h[5])]}"
+        if self.nen is not None and self.nen_la_xe(anh, bien) < CONF_NEN:
+            return None, "nen khong phai xe"
         return xe, ""
+
+    def nen_la_xe(self, anh: np.ndarray, bien) -> float:
+        kq = self.nen.predict(cat_nen(anh, bien), imgsz=CO_NEN, device=self.device, verbose=False)[0]
+        return float(kq.probs.data[next(i for i, ten in kq.names.items() if ten == "xe")])
 
     def __call__(self, anh: np.ndarray) -> tuple[list[VatThe], list[dict]]:
         vat_the = self.tim_vat_the(anh)
@@ -131,7 +177,7 @@ class NhanBien:
         kq = []
         for hop, conf in self.tim_bien(anh):
             xe, ly_do = self.xet(anh, hop, vat_the)
-            kq.append({"hop": hop, "conf": conf, "xe": xe, "ly_do": ly_do, "chu": "", "chac": False})
+            kq.append({"hop": hop, "conf": conf, "xe": xe, "ly_do": ly_do, "chu": "", "conf_chu": 0.0, "chac": False})
         self.doc_chu(anh, [b for b in kq if b["xe"]])
         return vat_the, kq
 
@@ -139,7 +185,7 @@ class NhanBien:
         if self.doc is None or not bien:
             return
         for b, (chu, conf) in zip(bien, self.doc.doc([cat(anh, b["hop"]) for b in bien])):
-            b["chu"], b["chac"] = chu, conf >= CONF_CHU and dung_dang(chu)
+            b["chu"], b["conf_chu"], b["chac"] = chu, conf, conf >= CONF_CHU and dung_dang(chu)
 
 
 def ve(anh: np.ndarray, vat_the: list[VatThe], bien: list[dict]) -> np.ndarray:
@@ -168,23 +214,28 @@ def main() -> None:
     ap.add_argument("anh", type=Path, help="tệp ảnh hoặc thư mục ảnh")
     ap.add_argument("--model", type=Path, required=True, help="mô hình tìm biển đã train")
     ap.add_argument("--model-doc", type=Path, help="mô hình đọc chữ đã train, bỏ trống thì không đọc")
+    ap.add_argument("--model-nen", type=Path, help="mô hình nhìn nền quanh biển, bỏ trống thì chỉ dựa vào khung xe và bàn ghế")
     ap.add_argument("--model-xe", default="yolo26m.pt")
     ap.add_argument("--imgsz", type=int, default=640)
     ap.add_argument("--device", default=None)
     ap.add_argument("--ra", type=Path, default=Path("ket_qua/nhan_bien"))
     args = ap.parse_args()
 
+    if not args.anh.exists():
+        raise SystemExit(f"Không có {args.anh}")
+    if args.ra.resolve() == (args.anh if args.anh.is_dir() else args.anh.parent).resolve():
+        raise SystemExit("--ra trùng thư mục ảnh vào, sẽ ghi đè ảnh gốc.")
     tep = sorted(p for p in args.anh.iterdir() if p.suffix.lower() in DUOI_ANH) if args.anh.is_dir() else [args.anh]
-    may = NhanBien(args.model, args.model_xe, args.imgsz, args.device, args.model_doc)
+    may = NhanBien(args.model, args.model_xe, args.imgsz, args.device, args.model_doc, args.model_nen)
     args.ra.mkdir(parents=True, exist_ok=True)
     dong = []
     for p in tep:
-        anh = cv2.imread(str(p))
+        anh = doc_anh(p)
         if anh is None:
             print(f"{p.name}: không mở được ảnh")
             continue
         vat_the, bien = may(anh)
-        cv2.imwrite(str(args.ra / f"{p.stem}.jpg"), ve(anh, vat_the, bien))
+        ghi_anh(args.ra / p.name, ve(anh, vat_the, bien))
         so_xe = sum(v.lop in XE and v.conf >= CONF_XE for v in vat_the)
         nhan = [b for b in bien if b["xe"]]
         print(f"{p.name}: {so_xe} xe, nhận {len(nhan)} biển, loại {len(bien) - len(nhan)}", *(b["chu"] + ("" if b["chac"] else "?") for b in nhan if b["chu"]))

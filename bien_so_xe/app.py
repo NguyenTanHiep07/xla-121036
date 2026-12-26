@@ -17,13 +17,14 @@ from nhan_bien import NhanBien, cat, ve
 
 MODEL_BIEN = Path("ket_qua/tim_bien/weights/best.pt")
 MODEL_DOC = Path("ket_qua/doc_bien/doc_bien.pt")
+MODEL_NEN = Path("ket_qua/nen/weights/best.pt")
 CANH_MAX = 1920
 TEN_XE = {2: "Ô tô", 3: "Xe máy", 5: "Xe buýt", 7: "Xe tải"}
 
 
 @st.cache_resource(show_spinner="Đang nạp mô hình...")
-def nap_may(model_bien: str, model_doc: str) -> NhanBien:
-    return NhanBien(model_bien, model_doc=model_doc)
+def nap_may(model_bien: str, model_doc: str, model_nen: str) -> NhanBien:
+    return NhanBien(model_bien, model_doc=model_doc, model_nen=model_nen)
 
 
 def mo_anh(tep) -> np.ndarray:
@@ -37,7 +38,8 @@ def main() -> None:
     st.title("Nhận diện biển số xe")
     model_bien = st.sidebar.text_input("Mô hình tìm biển", str(MODEL_BIEN))
     model_doc = st.sidebar.text_input("Mô hình đọc chữ", str(MODEL_DOC))
-    thieu = [m for m in (model_bien, model_doc) if not Path(m).is_file()]
+    model_nen = st.sidebar.text_input("Mô hình nhìn nền", str(MODEL_NEN))
+    thieu = [m for m in (model_bien, model_doc, model_nen) if not Path(m).is_file()]
     if thieu:
         st.error(f"Chưa có {', '.join(thieu)}. Train hoặc chép mô hình vào rồi tải lại trang.")
         return
@@ -50,7 +52,7 @@ def main() -> None:
     except (OSError, Image.DecompressionBombError):
         st.error("Không đọc được ảnh này.")
         return
-    vat_the, bien = nap_may(model_bien, model_doc)(anh)
+    vat_the, bien = nap_may(model_bien, model_doc, model_nen)(anh)
     nhan = [b for b in bien if b["xe"]]
 
     trai, phai = st.columns([2, 1])

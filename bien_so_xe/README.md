@@ -1,6 +1,6 @@
 # Nhận diện biển số xe
 
-Phần này độc lập với các bài tập và đồ án OCR trong repo. Có ba bước: tìm xe, tìm biển số gắn trên xe đó, rồi đọc chữ trên biển.
+Phần này độc lập với các bài tập và đồ án OCR trong repo. Có ba bước: tìm xe, tìm biển số gắn trên xe đó, rồi đọc chữ trên biển. Chạy được trên ảnh và video.
 
 ## Dữ liệu
 
@@ -29,7 +29,7 @@ Cách này chỉ bắt được ảnh trùng hoặc gần trùng. Hai ảnh ch�
 3. Chạy đến hết phần 2 (chạy thử), xem lưới ảnh `soat_nhan.png` để soát nhãn.
 4. Nếu ổn, bấm **Save Version** → **Save & Run All** để Kaggle tự chạy hết, tắt máy cũng được.
 
-Kết quả nằm trong `ket_qua/` ở tab **Output**: `tim_bien/weights/best.pt` là mô hình tìm biển, `doc_bien/doc_bien.pt` là mô hình đọc chữ, `danh_gia/` và `danh_gia_xe/` là số đo trên tập test.
+Kết quả nằm trong `ket_qua/` ở tab **Output**: `tim_bien/weights/best.pt` là mô hình tìm biển, `nen/weights/best.pt` là mô hình nhìn nền, `doc_bien/doc_bien.pt` là mô hình đọc chữ, `danh_gia/` và `danh_gia_xe/` là số đo trên tập test.
 
 Phiên GPU dài tối đa 12 giờ. Nếu bị ngắt giữa chừng, thêm output của lần trước vào notebook mới, chép thư mục `ket_qua/` của nó vào `/kaggle/working/`, chạy lại phần 1 rồi:
 
@@ -53,8 +53,9 @@ python danh_gia.py --model ket_qua/tim_bien/weights/best.pt
 
 python train_doc.py               # train mô hình đọc chữ, dữ liệu 37 MB
 
-python tao_anh_ngoai_xe.py        # tải khoảng 250 MB nhãn COCO
-python danh_gia_xe.py --model ket_qua/tim_bien/weights/best.pt
+python train_nen.py               # tải khoảng 1 GB ảnh và nhãn COCO
+python tao_anh_ngoai_xe.py
+python danh_gia_xe.py --model ket_qua/tim_bien/weights/best.pt --model-nen ket_qua/nen/weights/best.pt
 ```
 
 Trên Windows thêm `--chep` cho `du_lieu.py`, vì tạo liên kết cần quyền quản trị. Thêm `--help` để xem các tham số khác.
@@ -62,27 +63,30 @@ Trên Windows thêm `--chep` cho `du_lieu.py`, vì tạo liên kết cần quy�
 ## Chỉ nhận biển gắn trên xe
 
 ```bash
-python nhan_bien.py anh.jpg --model ket_qua/tim_bien/weights/best.pt --model-doc ket_qua/doc_bien/doc_bien.pt
+python nhan_bien.py anh.jpg --model ket_qua/tim_bien/weights/best.pt --model-doc ket_qua/doc_bien/doc_bien.pt --model-nen ket_qua/nen/weights/best.pt
 ```
 
-Có thể đưa vào một ảnh hoặc cả thư mục. Ảnh vẽ khung và `bien.csv` nằm trong `ket_qua/nhan_bien/`. Bỏ `--model-doc` thì chỉ tìm biển, không đọc chữ.
+Có thể đưa vào một ảnh hoặc cả thư mục. Ảnh vẽ khung và `bien.csv` nằm trong `ket_qua/nhan_bien/`. Bỏ `--model-doc` thì không đọc chữ, bỏ `--model-nen` thì không có bước 4 bên dưới.
 
 1. YOLO26m có sẵn (train trên COCO) tìm ô tô, xe máy, xe buýt, xe tải. Không có xe thì dừng, không quét biển.
 2. Mô hình đã train tìm biển số trong ảnh.
 3. Biển phải nằm trong khung một chiếc xe. Nếu nó nằm trên bàn, ghế đứng trước xe thì bị loại.
+4. Mô hình nhìn nền xem một ô vuông quanh biển, rộng gấp 4 lần biển. Chính cái biển được tô xám nên mô hình chỉ dựa vào thứ xung quanh. Nếu xung quanh không giống xe thì loại.
+
+Mô hình nhìn nền là YOLO26n phân loại, train bằng `train_nen.py` trên khoảng 10 nghìn ô ảnh: quanh biển thật và thân xe trong COCO train2017, đối lại là bàn ghế, người, đồ vật, và ghế ghép chắn trước xe.
 
 Để đo, `tao_anh_ngoai_xe.py` ghép biển cắt từ ảnh thật lên bàn ghế trong ảnh COCO, rồi `danh_gia_xe.py` đếm số biển được nhận. Kết quả trên tập test, với mô hình tìm biển mới train thử 3 epoch ở cỡ 416:
 
-| Trường hợp | Số biển | Chỉ tìm biển | Có tìm xe |
+| Trường hợp | Số biển | Chỉ tìm biển | Đủ bốn bước |
 |---|---|---|---|
-| Biển thật trên xe (nên nhận) | 151 | 139 | 133 |
+| Biển thật trên xe (nên nhận) | 151 | 139 | 131 |
 | Trên bàn ghế, ảnh không có xe (nên loại) | 200 | 175 | 0 |
-| Trên bàn ghế, có xe ở chỗ khác (nên loại) | 24 | 19 | 2 |
-| Trên ghế chắn ngay trước xe (nên loại) | 67 | 51 | 26 |
+| Trên bàn ghế, có xe ở chỗ khác (nên loại) | 24 | 19 | 0 |
+| Trên ghế chắn ngay trước xe (nên loại) | 67 | 51 | 3 |
 
 Hạn chế:
 
-- Ghế mang biển đứng chắn ngay trước xe vẫn lọt 26/67, vì trên ảnh 2D biển đó nằm gọn trong khung xe. Chỉ loại được khi mô hình nhận ra cái ghế.
+- Trước khi có bước nhìn nền, trường hợp ghế chắn trước xe lọt 26/67. Ảnh ghế để train và để đo đều là ảnh ghép, dù dùng ghế và xe khác nhau, nên ngoài đời có thể kém hơn con số 3/67.
 - Ảnh chụp sát chỉ thấy biển, không thấy xe thì biển thật cũng có thể bị loại.
 - Ba loại ảnh "nên loại" là ảnh ghép, chưa phải ảnh chụp biển đặt trên bàn ghế ngoài đời.
 
@@ -95,17 +99,34 @@ Train bằng [Vietnamese license plate OCR](https://www.kaggle.com/datasets/topk
 - Xoay, làm xiên ảnh nhiều hơn với biển vuông, vì biển xe máy thường chụp nghiêng.
 - Tráo ký tự trên biển dựng sẵn, vì bộ ảnh có rất ít sê-ri hai chữ cái kiểu 29-AC.
 
-Kết quả sau 30 epoch, train bằng CPU:
+Bộ ảnh này ít biển xe máy chụp xiên, nên `gan_nhan_them.py` lấy thêm biển trong tập train của bộ tìm biển, cho mô hình tự gán nhãn, các bản tăng cường của cùng một ảnh bỏ phiếu với nhau. Mình soát lại bằng mắt, sửa hoặc bỏ các biển gán sai, còn 400 biển số khác nhau rồi train tiếp:
 
-| Bộ đo | Số biển | Đúng cả biển | Tỉ lệ ký tự sai (CER) |
-|---|---|---|---|
-| Test, ô tô | 142 | 129 | 1,52% |
-| Test, xe máy | 152 | 133 | 1,44% |
-| Biển cắt từ bộ ảnh tìm biển, tự đọc bằng mắt để đối chiếu | 78 | 71 | 1,21% |
+```bash
+python gan_nhan_them.py --model-doc ket_qua/doc_bien/doc_bien.pt
+python train_doc.py --them ket_qua/nhan_them/nhan.csv --tu ket_qua/doc_bien/doc_bien.pt --epochs 25
+```
 
-Chạy cả ba bước trên 85 biển trong ảnh test (rộng từ 45 điểm ảnh trở lên): tìm được 81, đọc đúng 71. Biển nào có ký tự kém chắc hoặc sai dạng biển Việt Nam thì có dấu `?` và cột `chac` là False. Trong 69 biển được coi là chắc có 67 biển đúng. Một phần các biển này đã dùng để chỉnh cách train, nên số đo chạy cả ba bước hơi lạc quan.
+Khi đọc, mỗi biển được đọc năm lần (để nguyên, cắt vào, nới ra, xoay hai phía) rồi lấy trung bình.
 
-Mô hình hay nhầm M với N, 8 với B hoặc 0, và đọc kém khi biển xe máy bị chụp xiên mạnh. Chuỗi in ra đúng như mô hình đọc, không tự sửa cho hợp dạng biển.
+Số biển đọc đúng trọn vẹn:
+
+| Bộ đo | Số biển | Trước khi train thêm | Hiện tại | CER hiện tại |
+|---|---|---|---|---|
+| Test của bộ đọc chữ, ô tô | 142 | 129 | 126 | 1,88% |
+| Test của bộ đọc chữ, xe máy | 152 | 133 | 136 | 1,22% |
+| Biển trong ảnh chụp cả xe, tự đọc bằng mắt để đối chiếu | 118 | 100 | 112 | 0,79% |
+
+Trong 85 biển ở ảnh test của bộ tìm biển (rộng từ 45 điểm ảnh), chạy cả ba bước tìm được 81 và đọc đúng 76. Biển có ký tự kém chắc hoặc sai dạng biển Việt Nam thì có dấu `?` và cột `chac` là False. Cả 73 biển được coi là chắc đều đúng. Một phần trong 85 biển này đã dùng để chỉnh cách train, nên con số hơi lạc quan.
+
+Mô hình vẫn hay nhầm M với N, đọc thừa một số ở biển cũ bốn số, và sai khi biển bị chụp xiên quá mạnh hoặc quá mờ. Chuỗi in ra đúng như mô hình đọc, không tự sửa cho hợp dạng biển.
+
+## Video
+
+```bash
+python nhan_bien_video.py xe.mp4 --model ket_qua/tim_bien/weights/best.pt --model-doc ket_qua/doc_bien/doc_bien.pt --model-nen ket_qua/nen/weights/best.pt
+```
+
+Mỗi biển được theo qua các khung hình, các lần đọc bỏ phiếu cho nhau. Trong `ket_qua/video/` có video đã vẽ khung và bảng `*_bien.csv`, mỗi biển số một dòng kèm giây xuất hiện. Mặc định xử lý một trong ba khung, chỉnh bằng `--buoc`. Mới thử trên video dựng từ ảnh chụp, chưa thử video quay ngoài đường.
 
 ## Trang thử
 
@@ -114,7 +135,7 @@ pip install streamlit
 streamlit run app.py
 ```
 
-Chọn một ảnh, trang vẽ khung xe, khung biển và ghi chữ đọc được. Cần có sẵn hai tệp mô hình trong `ket_qua/`, hoặc sửa đường dẫn ở cột bên trái.
+Chọn một ảnh, trang vẽ khung xe, khung biển và ghi chữ đọc được. Cần có sẵn ba tệp mô hình trong `ket_qua/`, hoặc sửa đường dẫn ở cột bên trái.
 
 ## Đọc kết quả
 

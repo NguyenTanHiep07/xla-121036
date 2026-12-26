@@ -18,6 +18,8 @@ LE = 0.06  # lúc train biển luôn có chút viền quanh, nên khi đọc cũ
 
 # Dân sự (30F 11292, 59N1 47102), quân đội (KP 4787), nước ngoài (80 123NG).
 DANG_BIEN = re.compile(r"[1-9]\d[A-ZĐ]{1,2}\d?\d{4,5}|[A-Z]{2}\d{4}|[1-9]\d{4}[A-Z]{1,2}\d?")
+# Hai số đầu là mã tỉnh, các mã này chưa cấp cho tỉnh nào.
+MA_KHONG_CO = {"10", "13", "42", "44", "45", "46", "87", "91", "96"}
 
 
 def chuan_hoa(chu: str) -> str:
@@ -36,7 +38,18 @@ def giai_ma(ma) -> str:
 
 
 def dung_dang(chu: str) -> bool:
-    return DANG_BIEN.fullmatch(chu) is not None
+    return DANG_BIEN.fullmatch(chu) is not None and chu[:2] not in MA_KHONG_CO
+
+
+def khoang_cach(a: str, b: str) -> int:
+    """Levenshtein, như metrics.py của đồ án OCR."""
+    truoc = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        nay = [i]
+        for j, y in enumerate(b, 1):
+            nay.append(min(truoc[j] + 1, nay[j - 1] + 1, truoc[j - 1] + (x != y)))
+        truoc = nay
+    return truoc[-1]
 
 
 def them_le(anh: np.ndarray) -> np.ndarray:
@@ -51,6 +64,19 @@ def ve_co_chuan(anh: np.ndarray) -> np.ndarray:
         anh = cv2.cvtColor(anh, cv2.COLOR_BGR2GRAY)
     cach = cv2.INTER_AREA if anh.shape[1] > RONG else cv2.INTER_LINEAR
     return cv2.resize(anh, (RONG, CAO), interpolation=cach)
+
+
+def cac_ban(anh: np.ndarray) -> list[np.ndarray]:
+    """Năm bản của một ảnh biển: để nguyên, cắt vào, nới ra, xoay hai phía. Lấy trung bình thì đỡ sai hơn đọc một lần."""
+    cao, rong = anh.shape[:2]
+    dy, dx = round(cao * 0.027), round(rong * 0.027)
+    noi = cv2.copyMakeBorder(anh, *[round(cao * 0.05)] * 2, *[round(rong * 0.05)] * 2, cv2.BORDER_REPLICATE)
+    h, w = noi.shape[:2]
+    xoay = [
+        cv2.warpAffine(noi, cv2.getRotationMatrix2D((w / 2, h / 2), goc, 1.0), (w, h), borderMode=cv2.BORDER_REPLICATE)
+        for goc in (6, -6)
+    ]
+    return [ve_co_chuan(a) for a in (anh, anh[dy : cao - dy, dx : rong - dx], noi, *xoay)]
 
 
 def thanh_tensor(ds: list[np.ndarray]) -> torch.Tensor:
@@ -94,9 +120,12 @@ class DocBien(nn.Module):
         if not ds:
             return []
         self.eval()
-        x = thanh_tensor([ve_co_chuan(a) for a in ds]).to(self.vi_tri.device)
-        diem, ma = self(x).softmax(-1).max(-1)
-        return [(giai_ma(m), float(d.min())) for m, d in zip(ma.tolist(), diem.cpu())]
+        kq = []
+        for i in range(0, len(ds), 32):
+            x = thanh_tensor([b for a in ds[i : i + 32] for b in cac_ban(a)]).to(self.vi_tri.device)
+            diem, ma = self(x).softmax(-1).unflatten(0, (-1, 5)).mean(1).max(-1)
+            kq += [(giai_ma(m), float(d.min())) for m, d in zip(ma.tolist(), diem.cpu())]
+        return kq
 
 
 def nap(tep: Path | str, device: str | None = None) -> DocBien:

@@ -15,6 +15,7 @@ import argparse
 import json
 import random
 import shutil
+import time
 import urllib.request
 import zipfile
 from collections import defaultdict
@@ -25,7 +26,7 @@ import cv2
 import numpy as np
 import pandas as pd
 
-from du_lieu import DUOI_ANH, doc_nhan
+from du_lieu import DUOI_ANH, doc_anh, doc_nhan, ghi_anh
 
 COCO = "https://s3.amazonaws.com/images.cocodataset.org"
 TEN_XE = {"car", "motorcycle", "bus", "truck"}
@@ -33,21 +34,32 @@ TEN_DO_VAT = {"chair", "dining table", "bench", "couch"}
 
 
 def tai(url: str, tep: Path) -> Path:
-    if not tep.exists():
-        tep.parent.mkdir(parents=True, exist_ok=True)
-        tam = tep.with_suffix(".tam")
-        with urllib.request.urlopen(url, timeout=60) as r, tam.open("wb") as f:
-            shutil.copyfileobj(r, f)
-        tam.replace(tep)
-    return tep
+    if tep.exists():
+        return tep
+    tep.parent.mkdir(parents=True, exist_ok=True)
+    tam = tep.with_suffix(".tam")
+    for lan in range(4):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as r, tam.open("wb") as f:
+                shutil.copyfileobj(r, f)
+                can = int(r.headers.get("Content-Length") or 0)
+            # Mạng đứt giữa chừng thì copyfileobj vẫn dừng êm, phải tự so cỡ tệp.
+            if tam.stat().st_size >= can:
+                tam.replace(tep)
+                return tep
+        except OSError:
+            if lan == 3:
+                raise
+        time.sleep(2**lan)
+    raise OSError(f"Tải {url} không trọn vẹn")
 
 
-def doc_coco(kho: Path) -> tuple[dict, dict]:
-    tep = kho / "instances_val2017.json"
+def doc_coco(kho: Path, phan: str = "val2017") -> tuple[dict, dict]:
+    tep = kho / f"instances_{phan}.json"
     if not tep.exists():
         nen = tai(f"{COCO}/annotations/annotations_trainval2017.zip", kho / "annotations.zip")
         with zipfile.ZipFile(nen) as z:
-            tep.write_bytes(z.read("annotations/instances_val2017.json"))
+            tep.write_bytes(z.read(f"annotations/instances_{phan}.json"))
     d = json.loads(tep.read_text())
     ten = {c["id"]: c["name"] for c in d["categories"]}
     anh = {i["id"]: i for i in d["images"]}
@@ -61,7 +73,7 @@ def doc_tap(goc: Path, tap: str):
     for tep in sorted((goc / "images" / tap).iterdir()):
         if tep.suffix.lower() in DUOI_ANH:
             hop, _ = doc_nhan((goc / "labels" / tap / f"{tep.stem}.txt").read_text(encoding="utf-8"))
-            yield cv2.imread(str(tep)), hop
+            yield doc_anh(tep), hop
 
 
 def cat_bien(goc: Path, tap: str) -> list[np.ndarray]:
@@ -161,7 +173,7 @@ def main() -> None:
     ][phan::2]
 
     def lay(ma: int) -> np.ndarray:
-        return cv2.imread(str(tai(f"{COCO}/val2017/{ma:012d}.jpg", args.kho / "anh" / f"{ma}.jpg")))
+        return doc_anh(tai(f"{COCO}/val2017/{ma:012d}.jpg", args.kho / "anh" / f"{ma}.jpg"))
 
     can = [ma for v in nen.values() for ma, _ in v] + [a["image_id"] for a in ghe]
     with ThreadPoolExecutor(8) as pool:
@@ -173,7 +185,7 @@ def main() -> None:
     dong = []
 
     def ghi(ten: str, kieu: str, anh: np.ndarray, hop: list[float]) -> None:
-        cv2.imwrite(str(ra / "images" / f"{ten}.jpg"), anh)
+        ghi_anh(ra / "images" / f"{ten}.jpg", anh)
         dong.append([f"{ten}.jpg", kieu, *hop])
 
     for kieu, ds in nen.items():
