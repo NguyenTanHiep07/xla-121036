@@ -259,7 +259,7 @@ def ve(anh: np.ndarray, vat_the: list[VatThe], bien: list[dict]) -> np.ndarray:
     def khung(hop, mau, chu):
         x1, y1, x2, y2 = map(int, hop)
         cv2.rectangle(ra, (x1, y1), (x2, y2), mau, day)
-        cv2.putText(ra, chu, (x1, max(y1 - 5, int(20 * co))), cv2.FONT_HERSHEY_SIMPLEX, co, mau, day)
+        cv2.putText(ra, chu, (x1, max(y1 - 5, int(26 * co))), cv2.FONT_HERSHEY_SIMPLEX, co, mau, day)
 
     for v in vat_the:
         if v.lop in XE | XE_DAP and v.conf >= CONF_XE:

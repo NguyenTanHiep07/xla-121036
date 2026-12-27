@@ -16,6 +16,7 @@ from ultralytics.trackers.byte_tracker import BYTETracker
 
 from nhan_bien import XE, XE_DAP, NhanBien, cat, cau_hinh, ten_loai, tuy_chon
 from nhan_bien_video import (
+    GIAY_CHAM,
     Camera,
     VetBien,
     doc_vung,
@@ -62,9 +63,13 @@ class Cong:
             )
         )
         self.ds = {}
+        self.lan_truoc = 0.0
 
     def cap_nhat(self, t, anh, vat, bien):
-        self.ds = {k: v for k, v in self.ds.items() if t - v.cuoi <= self.gian_doan}
+        # Máy chậm thì hai khung liền nhau đã cách nhau quá gian_doan. Xe vẫn có ở khung liền trước thì chờ lâu hơn.
+        han = max(self.gian_doan, GIAY_CHAM)
+        self.ds = {k: v for k, v in self.ds.items() if t - v.cuoi <= (han if v.cuoi >= self.lan_truoc else self.gian_doan)}
+        self.lan_truoc = t
         if anh is None:
             self.ds.clear()
             self.tracker.reset()
@@ -162,10 +167,14 @@ def main():
     if not tep:
         so = SoXe(args.so)
         ngay = None
-        for _ in chay(may, cong, Camera(nguon, vao).cac_khung(), so):
-            if args.giu_ngay and ngay != datetime.now().date():
-                ngay = datetime.now().date()
-                so.xoa_anh_cu(args.giu_ngay)
+        print(f"Đang xem camera, ghi xe {'vào' if args.huong == 'vao' else 'ra'} ở {so.thu_muc}, bấm Ctrl+C để dừng", flush=True)
+        try:
+            for _ in chay(may, cong, Camera(nguon, vao).cac_khung(), so):
+                if args.giu_ngay and ngay != datetime.now().date():
+                    ngay = datetime.now().date()
+                    so.xoa_anh_cu(args.giu_ngay)
+        except KeyboardInterrupt:
+            print("Đã dừng.")
         return
     ds, ms = [], []
     try:
