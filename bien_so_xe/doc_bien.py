@@ -14,6 +14,7 @@ KY_TU = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZĐ"
 TRONG = len(KY_TU)  # ô không có ký tự
 SO_O = 10  # biển dài nhất như 60MĐ2 50102 có 10 ký tự
 CAO, RONG = 96, 160
+CONF_MO = 0.4  # chọn sao cho ảnh rõ vẫn đọc như cũ
 LE = 0.06  # lúc train biển luôn có chút viền quanh, nên khi đọc cũng phải chừa
 
 # Dân sự (30F 11292, 59N1 47102), quân đội (KP 4787), nước ngoài (80 123NG).
@@ -91,13 +92,28 @@ def thanh_tensor(ds: list[np.ndarray]) -> torch.Tensor:
     return (x - tb) / (do_lech + 5)
 
 
+class KhoiThem(nn.Module):
+    """Hai lớp tích chập cộng thêm vào đầu vào. Lúc mới tạo thì phần cộng thêm bằng 0."""
+
+    def __init__(self, kenh: int):
+        super().__init__()
+        self.lop = nn.Sequential(
+            nn.Conv2d(kenh, kenh, 3, 1, 1, bias=False), nn.BatchNorm2d(kenh), nn.ReLU(inplace=True),
+            nn.Conv2d(kenh, kenh, 3, 1, 1, bias=False), nn.BatchNorm2d(kenh),
+        )
+        nn.init.zeros_(self.lop[-1].weight)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return torch.relu(x + self.lop(x))
+
+
 class DocBien(nn.Module):
     """CNN lấy đặc trưng, rồi mỗi ô ký tự tự tìm chỗ cần nhìn trên biển (attention).
 
     Không cần tách dòng: vị trí trên lưới đặc trưng cho biết ký tự ở dòng nào.
     """
 
-    def __init__(self, kenh: int = 128):
+    def __init__(self, kenh: int = 128, lon: bool = False):
         super().__init__()
 
         def khoi(vao: int, ra: int, buoc) -> nn.Sequential:
@@ -107,15 +123,22 @@ class DocBien(nn.Module):
             )
 
         self.cnn = nn.Sequential(khoi(1, 24, 2), khoi(24, 48, 2), khoi(48, 96, 2), khoi(96, kenh, 1))
+        self.them = nn.Sequential(*[KhoiThem(kenh) for _ in range(2 if lon else 0)])
         self.vi_tri = nn.Parameter(torch.randn(1, CAO // 8 * RONG // 8, kenh) * 0.02)
         self.tron = nn.TransformerEncoderLayer(kenh, 4, kenh * 2, 0.1, batch_first=True, norm_first=True)
+        self.tron_them = nn.Identity()
+        if lon:
+            self.tron_them = nn.TransformerEncoderLayer(kenh, 4, kenh * 2, 0.1, batch_first=True, norm_first=True)
+            for lop in (self.tron_them.self_attn.out_proj, self.tron_them.linear2):
+                nn.init.zeros_(lop.weight)
+                nn.init.zeros_(lop.bias)
         self.o_chu = nn.Parameter(torch.randn(1, SO_O, kenh) * 0.02)
         self.nhin = nn.TransformerDecoderLayer(kenh, 4, kenh * 2, 0.1, batch_first=True, norm_first=True)
         self.ra = nn.Sequential(nn.LayerNorm(kenh), nn.Linear(kenh, len(KY_TU) + 1))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        dt = self.cnn(x).flatten(2).transpose(1, 2) + self.vi_tri
-        dt = self.tron(dt)
+        dt = self.them(self.cnn(x)).flatten(2).transpose(1, 2) + self.vi_tri
+        dt = self.tron_them(self.tron(dt))
         return self.ra(self.nhin(self.o_chu.expand(x.shape[0], -1, -1), dt))
 
     @torch.no_grad()
@@ -133,6 +156,23 @@ class DocBien(nn.Module):
         return [chon_chu(p) for p in self.xac_suat(ds)]
 
 
+class DocHaiBuoc:
+    """Đọc bằng mô hình thường, biển nào quá mờ thì đọc lại bằng mô hình train thêm ảnh nhòe, lóa.
+
+    Mô hình cho ảnh xấu đọc ảnh rõ kém hơn một chút (hay nhầm M với N, D với U) nên không thay hẳn được.
+    """
+
+    def __init__(self, thuong: DocBien, anh_xau: DocBien):
+        self.thuong, self.anh_xau = thuong, anh_xau
+
+    def xac_suat(self, ds: list[np.ndarray]) -> list[np.ndarray]:
+        kq = self.thuong.xac_suat(ds)
+        mo = [i for i, bang in enumerate(kq) if chon_chu(bang)[1] < CONF_MO]
+        for i, bang in zip(mo, self.anh_xau.xac_suat([ds[i] for i in mo])):
+            kq[i] = bang
+        return kq
+
+
 def chon_may(device: str | None) -> str:
     if device is None:
         return "cuda" if torch.cuda.is_available() else "cpu"
@@ -140,7 +180,23 @@ def chon_may(device: str | None) -> str:
     return f"cuda:{device}" if device.isdigit() else device
 
 
-def nap(tep: Path | str, device: str | None = None) -> DocBien:
-    model = DocBien()
-    model.load_state_dict(torch.load(tep, map_location="cpu", weights_only=True))
+def ten_mo(tep: Path | str) -> Path:
+    """doc_bien.pt thì mô hình cho ảnh nhòe, lóa là doc_bien_mo.pt nằm cùng chỗ."""
+    return Path(tep).with_name(Path(tep).stem + "_mo.pt")
+
+
+def nap_hai_buoc(tep: Path | str, device: str | None = None) -> DocBien | DocHaiBuoc:
+    """Có mô hình cho ảnh nhòe, lóa thì dùng cả hai, không thì chỉ dùng mô hình thường."""
+    mo = ten_mo(tep)
+    return DocHaiBuoc(nap(tep, device), nap(mo, device)) if mo.is_file() else nap(tep, device)
+
+
+def nap(tep: Path | str, device: str | None = None, lon: bool = False) -> DocBien:
+    """lon=True thì nới mô hình nhỏ thành mô hình lớn. Phần thêm vào chưa làm gì nên vẫn đọc y như cũ, để train tiếp."""
+    trong_so = torch.load(tep, map_location="cpu", weights_only=True)
+    model = DocBien(lon=lon or any(k.startswith("them.") for k in trong_so))
+    thieu, thua = model.load_state_dict(trong_so, strict=False)
+    la = [k for k in thieu if not (lon and k.startswith(("them.", "tron_them.")))] + thua
+    if la:
+        raise ValueError(f"{tep} không phải mô hình đọc biển số này: {la[:3]}")
     return model.to(chon_may(device)).eval()

@@ -8,7 +8,7 @@ from time import perf_counter
 import numpy as np
 import torch
 
-from doc_bien import DocBien, chon_chu, khoang_cach, nap
+from doc_bien import DocBien, chon_chu, khoang_cach, nap_hai_buoc
 from doc_onnx import DocOnnx, xuat
 from train_chat_luong import mau
 from train_doc import chia, doc_bang
@@ -39,7 +39,7 @@ if __name__ == "__main__":
     b = b[chia(b) == args.tap]
     nhom = list(zip(*mau(b, 9 if args.tap == "test" else 8)))
     if args.model:
-        doc = DocOnnx(args.model) if args.model.suffix == ".onnx" else nap(args.model, "cpu")
+        doc = DocOnnx(args.model) if args.model.suffix == ".onnx" else nap_hai_buoc(args.model, "cpu")
         for ten, ds in zip(["gốc", "nhòe", "lóa", "tối"], nhom):
             print(ten)
             do(doc, ds, b.chu.tolist())
