@@ -68,6 +68,12 @@ Phiên GPU dài tối đa 12 giờ. Nếu bị ngắt giữa chừng, thêm outp
 python /tmp/repo/bien_so_xe/train.py --tiep ket_qua/tim_bien/weights/last.pt
 ```
 
+### Train tiếp từ mô hình đang có
+
+`notebooks/train_tiep.ipynb` nạp mô hình cũ, train thêm trên toàn bộ ảnh đã gom, đo mới với cũ rồi chỉ giữ bản mới khi điểm val không kém. Notebook cần một bộ dữ liệu Kaggle **riêng tư** chứa `mo_hinh_bai_xe.zip` và các tệp `bien_so_train_them_*.zip`. Các tệp này có biển số thật nên không để trong repo.
+
+Chạy xong, tải `ba_mo_hinh.zip` ở tab **Output** và giải nén vào `bien_so_xe/`.
+
 ## Chạy trên máy
 
 ```bash
