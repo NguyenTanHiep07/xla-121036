@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import argparse
 import random
+import shutil
+from tempfile import NamedTemporaryFile
 from pathlib import Path
 
 import cv2
@@ -313,6 +315,12 @@ def main() -> None:
     ap.add_argument("--ra", type=Path, default=Path("ket_qua/doc_bien"))
     args = ap.parse_args()
     args.device = chon_may(args.device)
+    if args.tu and args.tu.resolve() == (args.ra / "doc_bien.pt").resolve():
+        with NamedTemporaryFile(dir=args.ra, prefix="doi_chung_", suffix=".pt", delete=False) as f:
+            with args.tu.open("rb") as cu:
+                shutil.copyfileobj(cu, f)
+        args.tu = Path(f.name)
+        print("Giữ mô hình đối chứng tại", args.tu)
 
     torch.manual_seed(0)
     b = doc_bang(tim_nguon(args.nguon, BO_KAGGLE))
@@ -352,19 +360,24 @@ def main() -> None:
     mat_mat = nn.CrossEntropyLoss(label_smoothing=0.05)
     tot_nhat, nhat_ky, cuoi = -1.0, [], []
 
+    moc = None
+
     def cham(ten: str) -> list[float]:
         """Đo trên val và val khó, hơn hẳn hoặc bằng bản tốt nhất thì lưu lại."""
         nonlocal tot_nhat
         diem = [dung_ca_bien(model, v, args.device) for v in (val, val_kho)]
         print(f"{ten}  val đúng cả biển {100 * diem[0]:.1f}%, val khó {100 * diem[1]:.1f}%", flush=True)
-        if sum(diem) >= tot_nhat:
+        # Khi fine-tune, không đổi độ chính xác biển rõ để lấy điểm trên biển khó.
+        if (moc is None or (diem[0] >= moc[0] and diem[1] > moc[1])) and sum(diem) >= tot_nhat:
             tot_nhat = sum(diem)
-            torch.save(model.state_dict(), args.ra / "doc_bien.pt")
+            with NamedTemporaryFile(dir=args.ra, suffix=".pt", delete=False) as f:
+                torch.save(model.state_dict(), f)
+            Path(f.name).replace(args.ra / "doc_bien.pt")
         return diem
 
     if args.tu:  # train thêm mà không hơn thì vẫn giữ mô hình cũ
         cu = chep(model)
-        cham("trước khi train thêm:")
+        moc = cham("trước khi train thêm:")
     for ep in range(1, args.epochs + 1):
         model.train()
         tong = 0.0
@@ -387,8 +400,9 @@ def main() -> None:
     model.load_state_dict(moi)
     cham("trung bình ba epoch cuối:")
     if args.tu:  # pha với mô hình cũ: học thêm biển mới mà không quên biển cũ
-        model.load_state_dict(trung_binh([moi, cu], [0.7, 0.3]))
-        cham("pha 0.7 mới + 0.3 cũ:")
+        for k in (0.25, 0.5, 0.7):
+            model.load_state_dict(trung_binh([moi, cu], [k, 1-k]))
+            cham(f"pha {k:.2f} mới + {1-k:.2f} cũ:")
     model = nap(args.ra / "doc_bien.pt", args.device)
 
     test = b[b["tap"] == "test"].copy()

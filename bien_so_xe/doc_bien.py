@@ -116,7 +116,7 @@ class DocBien(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         dt = self.cnn(x).flatten(2).transpose(1, 2) + self.vi_tri
         dt = self.tron(dt)
-        return self.ra(self.nhin(self.o_chu.expand(len(x), -1, -1), dt))
+        return self.ra(self.nhin(self.o_chu.expand(x.shape[0], -1, -1), dt))
 
     @torch.no_grad()
     def xac_suat(self, ds: list[np.ndarray]) -> list[np.ndarray]:
