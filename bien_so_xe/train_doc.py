@@ -94,7 +94,31 @@ def loa_den(anh: np.ndarray, rng: np.random.Generator) -> np.ndarray:
         r = cao * rng.uniform(0.08, 0.45)
         xa = (u / (r * rng.uniform(1, 3))) ** 2 + (v / r) ** 2
         anh = anh + rng.uniform(60, 280) * np.exp(-(xa ** rng.uniform(0.6, 1.5))) + rng.uniform(0, 60) * np.exp(-xa / 12)
+    if rng.random() < 0.5:  # chói cả biển, chữ bạc đi
+        k = rng.uniform(0.1, 0.75)
+        anh = anh * (1 - k) + 255 * k
     return np.clip(anh, 0, 255)
+
+
+def nhoe(anh: np.ndarray, cao_chu: float, rng: np.random.Generator) -> np.ndarray:
+    """Nhòe do xe chạy hoặc mất nét, tính theo chiều cao chữ để biển to hay nhỏ đều nhòe như nhau."""
+    if rng.random() < 0.5:
+        dai = cao_chu * rng.uniform(0.1, 0.65)
+        n = int(dai) // 2 * 2 + 3
+        # Xe chạy thì thường nhòe ngang, thỉnh thoảng nhòe dọc hoặc chéo do camera rung.
+        goc = rng.normal(0, 0.3) if rng.random() < 0.6 else rng.uniform(0, np.pi)
+        dx, dy = np.cos(goc) * dai / 2, np.sin(goc) * dai / 2
+        nhan = np.zeros((n, n), np.float32)
+        dau, cuoi = [(round((n // 2 + k * dx) * 16), round((n // 2 + k * dy) * 16)) for k in (-1, 1)]
+        cv2.line(nhan, dau, cuoi, 1.0, 1, cv2.LINE_8, 4)
+    else:
+        r = cao_chu * rng.uniform(0.05, 0.26)
+        n = int(r) * 2 + 3
+        y, x = np.mgrid[:n, :n] - n // 2
+        nhan = np.clip(r + 0.5 - np.hypot(x, y), 0, 1).astype(np.float32)
+    sang = (anh / 255.0).astype(np.float32) ** 2.2  # cảm biến cộng ánh sáng thật, chưa qua gamma
+    sang = cv2.filter2D(sang, -1, nhan / nhan.sum(), borderType=cv2.BORDER_REPLICATE)
+    return (np.clip(sang, 0, 1) ** (1 / 2.2) * 255).astype(np.uint8)
 
 
 def bien_doi(anh: np.ndarray, rng: np.random.Generator) -> np.ndarray:
@@ -123,25 +147,22 @@ def bien_doi(anh: np.ndarray, rng: np.random.Generator) -> np.ndarray:
     vien = cv2.BORDER_REPLICATE if rng.random() < 0.5 else cv2.BORDER_CONSTANT
     anh = cv2.warpPerspective(anh, m, co.tolist(), borderMode=vien, borderValue=int(rng.integers(0, 256)))
     if rng.random() < 0.4:
-        cao = int(rng.integers(13, 48))
+        anh = nhoe(anh, h * ti_le * (0.38 if vuong else 0.7), rng)
+    elif rng.random() < 0.6:  # vừa nhòe vừa nhỏ thì chữ mất hẳn, không học được gì
+        cao = int(rng.integers(10, 48))
         if cao < co[1]:
             anh = cv2.resize(anh, (max(12, int(co[0] * cao / co[1])), cao), interpolation=cv2.INTER_AREA)
-    if rng.random() < 0.25:  # lóa trước khi thu nhỏ và nén, như lúc máy ảnh chụp
+    if rng.random() < 0.3:  # lóa trước khi thu nhỏ và nén, như lúc máy ảnh chụp
         anh = loa_den(anh.astype(np.float32), rng).astype(np.uint8)
     if rng.random() < 0.3:
         anh = cv2.imdecode(cv2.imencode(".jpg", anh, [cv2.IMWRITE_JPEG_QUALITY, int(rng.integers(25, 85))])[1], 0)
     anh = ve_co_chuan(anh).astype(np.float32)
-    if rng.random() < 0.3:
-        n = int(rng.integers(2, 5)) * 2 - 1
-        nhan = np.zeros((n, n), np.float32)
-        nhan[n // 2] = 1 / n
-        m = cv2.getRotationMatrix2D((n // 2, n // 2), rng.uniform(0, 180), 1)
-        nhan = cv2.warpAffine(nhan, m, (n, n))
-        anh = cv2.filter2D(anh, -1, nhan / max(nhan.sum(), 1e-3))
     if rng.random() < 0.3:  # bóng đổ một phần biển
         x = np.linspace(-1, 1, anh.shape[1]) * rng.uniform(-1, 1) + np.linspace(-1, 1, anh.shape[0])[:, None] * rng.uniform(-1, 1)
         anh *= 1 - rng.uniform(0.2, 0.6) * (x > rng.uniform(-0.6, 0.6))
-    anh = (anh - 128) * rng.uniform(0.5, 1.2) + 128 + rng.uniform(-40, 40) + rng.normal(0, rng.uniform(0, 10), anh.shape)
+    anh = (anh - 128) * rng.uniform(0.5, 1.2) + 128 + rng.uniform(-40, 40)
+    # Trời tối thì camera tăng độ nhạy nên ảnh nhiều hạt.
+    anh += rng.normal(0, rng.uniform(10, 40) if rng.random() < 0.12 else rng.uniform(0, 10), anh.shape)
     return np.clip(anh, 0, 255).astype(np.uint8)
 
 

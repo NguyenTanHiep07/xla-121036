@@ -12,6 +12,7 @@ import nhan_bien_video
 from nhan_bien import VatThe
 from nhan_bien_video import GIAY_GOP, GhiSo, TheoDoi, VetBien, ghi_duoc, xe_qua_cong
 from so_xe import SoXe, con_trong_bai, ghep_luot
+from test_video import bang
 
 LUC = datetime(2026, 12, 26, 8)
 ANH = np.zeros((200, 700, 3), np.uint8)
@@ -92,7 +93,7 @@ def test_xoa_anh_cu(so):
 
 
 def bien(chu, conf=0.9, x=100.0):
-    return {"hop": (x, 100.0, x + 80, 130.0), "chu": chu, "conf_chu": conf, "chac": conf >= 0.7}
+    return {"hop": (x, 100.0, x + 80, 130.0), "bang": bang(chu, conf), "chu": chu, "conf_chu": conf, "chac": conf >= 0.7}
 
 
 def chay(so, cac_khung, huong="vao"):
@@ -209,7 +210,7 @@ def test_chi_ghi_xe_trong_vung(so, monkeypatch, capsys):
 
     def may(anh):
         ds = [("51F12345", 0.1), ("60A54321", 0.6)]  # xe đậu bên trái, xe qua cổng bên phải
-        return [xe], [{"hop": (x * rong, 0.5 * cao, (x + 0.1) * rong, 0.6 * cao), "chu": c, "conf_chu": 0.95, "chac": True, "xe": xe} for c, x in ds]
+        return [xe], [{"hop": (x * rong, 0.5 * cao, (x + 0.1) * rong, 0.6 * cao), "bang": bang(c), "chu": c, "conf_chu": 0.95, "chac": True, "xe": xe} for c, x in ds]
 
     class NguonGia:
         def isOpened(self):

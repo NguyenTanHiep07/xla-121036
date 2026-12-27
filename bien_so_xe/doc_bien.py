@@ -37,6 +37,10 @@ def giai_ma(ma) -> str:
     return "".join(KY_TU[i] for i in ma if i != TRONG)
 
 
+def chon_chu(bang: np.ndarray) -> tuple[str, float]:
+    return giai_ma(bang.argmax(1)), float(bang.max(1).min())
+
+
 def dung_dang(chu: str) -> bool:
     return DANG_BIEN.fullmatch(chu) is not None and chu[:2] not in MA_KHONG_CO
 
@@ -115,17 +119,18 @@ class DocBien(nn.Module):
         return self.ra(self.nhin(self.o_chu.expand(len(x), -1, -1), dt))
 
     @torch.no_grad()
-    def doc(self, ds: list[np.ndarray]) -> list[tuple[str, float]]:
-        """Đọc các ảnh biển có viền (BGR hoặc xám), trả về chuỗi và độ tin cậy của ký tự kém chắc nhất."""
-        if not ds:
-            return []
+    def xac_suat(self, ds: list[np.ndarray]) -> list[np.ndarray]:
+        """Mỗi ảnh biển có viền (BGR hoặc xám) ra một bảng: từng ô ký tự (hàng) giống từng chữ (cột) bao nhiêu."""
         self.eval()
         kq = []
         for i in range(0, len(ds), 32):
             x = thanh_tensor([b for a in ds[i : i + 32] for b in cac_ban(a)]).to(self.vi_tri.device)
-            diem, ma = self(x).softmax(-1).unflatten(0, (-1, 5)).mean(1).max(-1)
-            kq += [(giai_ma(m), float(d.min())) for m, d in zip(ma.tolist(), diem.cpu())]
+            kq += list(self(x).softmax(-1).unflatten(0, (-1, 5)).mean(1).cpu().numpy())
         return kq
+
+    def doc(self, ds: list[np.ndarray]) -> list[tuple[str, float]]:
+        """Trả về chuỗi và độ tin cậy của ký tự kém chắc nhất."""
+        return [chon_chu(p) for p in self.xac_suat(ds)]
 
 
 def chon_may(device: str | None) -> str:

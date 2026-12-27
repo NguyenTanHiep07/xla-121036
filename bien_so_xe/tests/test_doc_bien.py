@@ -110,6 +110,17 @@ def test_bien_doi_ra_co_chuan():
             assert td.bien_doi(np.full(co, 128, np.uint8), rng).shape == (db.CAO, db.RONG)
 
 
+def test_nhoe_giu_co_va_do_sang():
+    rng = np.random.default_rng(0)
+    anh = np.zeros((40, 160), np.uint8)
+    anh[:, ::8] = 255  # sọc đen trắng sắc nét thì filter2D hay ra số âm nhỏ
+    with np.errstate(all="raise"):
+        for _ in range(40):
+            ra = td.nhoe(anh, 28, rng)
+            assert ra.shape == anh.shape and ra.std() < anh.std()
+        assert abs(int(td.nhoe(np.full((40, 160), 200, np.uint8), 28, rng).mean()) - 200) <= 1
+
+
 def test_them_le_giu_anh_o_giua():
     anh = np.arange(100 * 200, dtype=np.uint32).reshape(100, 200).astype(np.uint8)
     ra = db.them_le(anh)

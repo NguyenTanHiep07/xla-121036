@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 from ultralytics.utils import torch_utils
 
-from doc_bien import dung_dang, khoang_cach
+from doc_bien import dung_dang, giai_ma, khoang_cach
 from nhan_bien import CONF_CHU, XE, XE_DAP, NhanBien, VatThe, cat, chua_tam, dien_tich, ten_loai, ve
 from so_xe import HUONG, THU_MUC, SoXe
 
@@ -51,6 +51,7 @@ class VetBien:
     ma: int | None = None  # số dòng trong sổ xe
     so_bien: int = 0  # số khung thấy biển trên xe, chỉ dùng khi theo dõi cả chiếc xe
     phieu: Counter = field(default_factory=Counter)
+    tong: np.ndarray | float = 0.0  # điểm cộng dồn của từng ký tự ở từng ô
     conf: dict[str, list[float]] = field(default_factory=dict)
 
     def them(self, bien: dict, giay: float) -> None:
@@ -58,6 +59,7 @@ class VetBien:
         self.so_lan += 1
         if bien["chu"]:
             self.phieu[bien["chu"]] += bien["conf_chu"] ** 2
+            self.tong = self.tong + bien["conf_chu"] * np.log(bien["bang"] + 1e-3)
             self.conf.setdefault(bien["chu"], []).append(bien["conf_chu"])
 
     def giu_anh(self, bien: dict, anh: np.ndarray, diem: float) -> None:
@@ -67,7 +69,11 @@ class VetBien:
 
     @property
     def chu(self) -> str:
-        return self.phieu.most_common(1)[0][0] if self.phieu else ""
+        """Chọn từng ký tự theo điểm của mọi khung hình, khung nào đọc rõ thì tính nhiều hơn.
+
+        Khung này lóa mất số đầu, khung kia nhòe số cuối thì ghép lại vẫn ra đủ biển.
+        """
+        return giai_ma(self.tong.argmax(1)) if self.phieu else ""
 
     @property
     def chac(self) -> bool:
@@ -175,6 +181,7 @@ class GhiSo:
         cu = next((v for v in reversed(self.gan_day) if vet.ma is None and self.cung_luot(v, vet)), None)
         if cu is not None:
             vet.ma, vet.phieu, vet.so_lan = cu.ma, cu.phieu + vet.phieu, cu.so_lan + vet.so_lan
+            vet.tong = cu.tong + vet.tong
             for chu, conf in cu.conf.items():
                 vet.conf[chu] = conf + vet.conf.get(chu, [])
             if cu.ro_nhat[0] >= vet.ro_nhat[0]:

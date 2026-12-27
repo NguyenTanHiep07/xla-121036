@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 from ultralytics import YOLO
 
-from doc_bien import LE, dung_dang, nap
+from doc_bien import LE, chon_chu, dung_dang, nap
 from du_lieu import DUOI_ANH, doc_anh, ghi_anh
 
 # Mã lớp COCO của mô hình tìm xe có sẵn.
@@ -204,8 +204,9 @@ class NhanBien:
     def doc_chu(self, anh: np.ndarray, bien: list[dict]) -> None:
         if self.doc is None or not bien:
             return
-        for b, (chu, conf) in zip(bien, self.doc.doc([cat(anh, b["hop"]) for b in bien])):
-            b["chu"], b["conf_chu"], b["chac"] = chu, conf, conf >= CONF_CHU and dung_dang(chu)
+        for b, bang in zip(bien, self.doc.xac_suat([cat(anh, b["hop"]) for b in bien])):
+            chu, conf = chon_chu(bang)
+            b["bang"], b["chu"], b["conf_chu"], b["chac"] = bang, chu, conf, conf >= CONF_CHU and dung_dang(chu)
 
 
 def ten_loai(xe: VatThe, bien: dict | None = None) -> str:

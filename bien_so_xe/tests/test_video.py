@@ -2,16 +2,29 @@ import sys
 import time
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import nhan_bien_video
+from doc_bien import KY_TU, SO_O, TRONG, ma_hoa
 from nhan_bien_video import GIAY_GOP, GIAY_MAT, Camera, TheoDoi
 
 
+def bang(chu: str, conf: float = 0.9, mo: str = "") -> np.ndarray:
+    """Bảng xác suất như mô hình đọc ra chu. Ô nào có dấu ? ở mo thì gần như không biết là chữ gì."""
+    b = np.full((SO_O, TRONG + 1), (1 - conf) / TRONG)
+    b[range(SO_O), ma_hoa(chu) if chu else TRONG] = conf
+    for i, c in enumerate(mo):
+        if c == "?":
+            b[i] = 0.9 / TRONG
+            b[i, KY_TU.index(chu[i])] = 0.1
+    return b
+
+
 def bien(x: float, chu: str, conf: float = 0.9) -> dict:
-    return {"hop": (x, 100.0, x + 80, 130.0), "chu": chu, "conf_chu": conf, "chac": conf >= 0.7}
+    return {"hop": (x, 100.0, x + 80, 130.0), "bang": bang(chu, conf), "chu": chu, "conf_chu": conf, "chac": conf >= 0.7}
 
 
 def test_bo_phieu_qua_cac_khung():
@@ -21,6 +34,15 @@ def test_bo_phieu_qua_cac_khung():
     kq = td.ket_qua()
     assert len(kq) == 1
     assert kq.loc[0, "chu"] == "30A12345" and kq.loc[0, "chac"] and kq.loc[0, "so_lan"] == 4
+
+
+def test_ghep_cac_khung_mat_so_khac_nhau():
+    """Không khung nào đọc trọn vẹn biển 30A12345 nhưng ghép lại thì ra, và phải báo chưa chắc."""
+    td = TheoDoi()
+    for i, (chu, mo) in enumerate((("80A12345", "?"), ("30A12346", "       ?"), ("30A17345", "    ?"))):
+        td.cap_nhat([{**bien(100, chu, 0.1), "bang": bang(chu, mo=mo)}], i * 0.1)
+    kq = td.ket_qua()
+    assert kq.loc[0, "chu"] == "30A12345" and not kq.loc[0, "chac"]
 
 
 def test_hai_xe_canh_nhau_khong_lan_vet():
