@@ -2,15 +2,29 @@ import sys
 import time
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import nhan_bien_video
+from doc_bien import KY_TU, SO_O, TRONG, ma_hoa
 from nhan_bien_video import GIAY_GOP, GIAY_MAT, Camera, TheoDoi
 
 
+def bang(chu: str, conf: float = 0.9, mo: str = "") -> np.ndarray:
+    """Bảng xác suất như mô hình đọc ra chu. Ô nào có dấu ? ở mo thì gần như không biết là chữ gì."""
+    b = np.full((SO_O, TRONG + 1), (1 - conf) / TRONG)
+    b[range(SO_O), ma_hoa(chu) if chu else TRONG] = conf
+    for i, c in enumerate(mo):
+        if c == "?":
+            b[i] = 0.9 / TRONG
+            b[i, KY_TU.index(chu[i])] = 0.1
+    return b
+
+
 def bien(x: float, chu: str, conf: float = 0.9) -> dict:
-    return {"hop": (x, 100.0, x + 80, 130.0), "chu": chu, "conf_chu": conf, "chac": conf >= 0.7}
+    return {"hop": (x, 100.0, x + 80, 130.0), "bang": bang(chu, conf), "chu": chu, "conf_chu": conf, "chac": conf >= 0.7}
 
 
 def test_bo_phieu_qua_cac_khung():
@@ -20,6 +34,15 @@ def test_bo_phieu_qua_cac_khung():
     kq = td.ket_qua()
     assert len(kq) == 1
     assert kq.loc[0, "chu"] == "30A12345" and kq.loc[0, "chac"] and kq.loc[0, "so_lan"] == 4
+
+
+def test_ghep_cac_khung_mat_so_khac_nhau():
+    """Không khung nào đọc trọn vẹn biển 30A12345 nhưng ghép lại thì ra, và phải báo chưa chắc."""
+    td = TheoDoi()
+    for i, (chu, mo) in enumerate((("80A12345", "?"), ("30A12346", "       ?"), ("30A17345", "    ?"))):
+        td.cap_nhat([{**bien(100, chu, 0.1), "bang": bang(chu, mo=mo)}], i * 0.1)
+    kq = td.ket_qua()
+    assert kq.loc[0, "chu"] == "30A12345" and not kq.loc[0, "chac"]
 
 
 def test_hai_xe_canh_nhau_khong_lan_vet():
@@ -42,7 +65,7 @@ def test_mat_dau_roi_thay_lai_thi_gop():
         td.cap_nhat([bien(100, "30A12345")], t)
         td.cap_nhat([], t + 0.05)
     kq = td.ket_qua()
-    assert len(td.vet) == 2 and len(kq) == 1
+    assert len(td.xong + td.vet) == 2 and len(kq) == 1
     assert kq.loc[0, "tu_giay"] == 0 and kq.loc[0, "den_giay"] == pytest.approx(GIAY_MAT + 2.1)
 
 
@@ -101,3 +124,27 @@ def test_mot_lan_diem_cao_chua_du_chac():
     for i, conf in enumerate((0.6, 0.62, 0.75, 0.58, 0.6, 0.61)):
         td.cap_nhat([bien(100, "86BG59096", conf)], i * 0.1)
     assert not td.ket_qua().loc[0, "chac"]
+
+
+def test_camera_mat_tin_hieu_thi_noi_lai(monkeypatch, capsys):
+    class Vao:
+        def __init__(self, khung):
+            self.khung = list(khung)
+
+        def read(self):
+            time.sleep(0.05)
+            return (True, self.khung.pop(0)) if self.khung else (False, None)
+
+        def release(self):
+            pass
+
+    # Lần nối đầu vẫn chưa có hình, lần sau mới có.
+    lan = iter([Vao([]), Vao(range(100, 200))])
+    ngu = time.sleep
+    monkeypatch.setattr(nhan_bien_video, "mo_nguon", lambda nguon: next(lan))
+    monkeypatch.setattr(nhan_bien_video.time, "sleep", lambda s: ngu(min(s, 0.05)))
+    khung = Camera("rtsp://gia", Vao([1])).cac_khung()
+    assert next(khung)[1] == 1
+    assert next(khung)[1] >= 100
+    ra = capsys.readouterr().out
+    assert ra.count("Mất tín hiệu") == 1 and ra.count("Đã nối lại") == 1
