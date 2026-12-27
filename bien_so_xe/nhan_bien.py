@@ -17,7 +17,8 @@ import numpy as np
 import pandas as pd
 from ultralytics import YOLO
 
-from doc_bien import LE, chon_chu, dung_dang, nap
+from chat_luong import cuu_anh, nap_diem
+from doc_bien import LE, chon_chu, dung_dang, nap_hai_buoc
 from du_lieu import DUOI_ANH, doc_anh, ghi_anh
 
 # Mã lớp COCO của mô hình tìm xe có sẵn.
@@ -137,10 +138,18 @@ def cat_nen(anh: np.ndarray, hop) -> np.ndarray:
 
 
 class NhanBien:
+    diem_anh = None
+    thu_lai = False
+    nhanh = False
+
     def __init__(self, model_bien, model_xe="yolo26m.pt", imgsz: int = 640, device: str | None = None, model_doc=None, model_nen=None):
         self.bien = YOLO(model_bien)
         self.xe = YOLO(model_xe)
-        self.doc = nap(model_doc, device) if model_doc else None
+        if model_doc and Path(model_doc).suffix == ".onnx":
+            from doc_onnx import DocOnnx
+            self.doc = DocOnnx(model_doc)
+        else:
+            self.doc = nap_hai_buoc(model_doc, device) if model_doc else None
         self.nen = YOLO(model_nen) if model_nen else None
         self.imgsz, self.device = imgsz, device
 
@@ -150,7 +159,8 @@ class NhanBien:
 
     def tim_vat_the(self, anh: np.ndarray) -> list[VatThe]:
         hop = self._chay(self.xe, anh, imgsz=640, conf=CONF_XE_YEU, classes=[*XE, *XE_DAP, *DO_VAT])
-        for co in (*CO_XE_GAN, *CO_XE_VOT):
+        cac_co = () if self.nhanh and np.any(np.isin(hop[:, 5], list(XE)) & (hop[:, 4] >= CONF_XE)) else (*CO_XE_GAN, *CO_XE_VOT)
+        for co in cac_co:
             if co in CO_XE_GAN or not np.isin(hop[:, 5], [*XE]).any():
                 hop = np.concatenate([hop, self._chay(self.xe, anh, imgsz=co, conf=CONF_XE_YEU, classes=[*XE, *XE_DAP])])
         ds = [(tuple(map(float, h[:4])), float(h[4]), int(h[5])) for h in hop]
@@ -204,9 +214,33 @@ class NhanBien:
     def doc_chu(self, anh: np.ndarray, bien: list[dict]) -> None:
         if self.doc is None or not bien:
             return
-        for b, bang in zip(bien, self.doc.xac_suat([cat(anh, b["hop"]) for b in bien])):
+        cat_bien = [cat(anh, b["hop"]) for b in bien]
+        kho = []
+        for b, a, bang in zip(bien, cat_bien, self.doc.xac_suat(cat_bien)):
+            if self.diem_anh:
+                b["chat_luong"] = 0.25 + 0.75 * self.diem_anh(a)
             chu, conf = chon_chu(bang)
             b["bang"], b["chu"], b["conf_chu"], b["chac"] = bang, chu, conf, conf >= CONF_CHU and dung_dang(chu)
+            if self.thu_lai and not b["chac"]:
+                kho.append((b, cuu_anh(a)))
+        if kho:
+            for (b, _), lai in zip(kho, self.doc.xac_suat([a for _, a in kho])):
+                bang = (b["bang"] + lai) / 2
+                chu, conf = chon_chu(bang)
+                if dung_dang(chu) and conf > b["conf_chu"]:
+                    # Một ảnh xử lý hai cách vẫn chỉ tính là một phiếu.
+                    b.update(bang=bang, chu=chu, conf_chu=conf, chac=conf >= CONF_CHU)
+
+
+def tuy_chon(ap):
+    ap.add_argument("--chat-luong", type=Path, help="trọng số JSON để cân phiếu theo ảnh")
+    ap.add_argument("--thu-lai", action="store_true", help="nắn và cân sáng khi OCR chưa chắc")
+    ap.add_argument("--nhanh", action="store_true", help="bỏ dò đa tỉ lệ khi đã thấy xe rõ")
+
+
+def cau_hinh(may, args):
+    may.diem_anh = nap_diem(args.chat_luong) if args.chat_luong else None
+    may.thu_lai, may.nhanh = args.thu_lai, args.nhanh
 
 
 def ten_loai(xe: VatThe, bien: dict | None = None) -> str:
@@ -247,6 +281,7 @@ def main() -> None:
     ap.add_argument("--imgsz", type=int, default=640)
     ap.add_argument("--device", default=None)
     ap.add_argument("--ra", type=Path, default=Path("ket_qua/nhan_bien"))
+    tuy_chon(ap)
     args = ap.parse_args()
 
     if not args.anh.exists():
@@ -255,6 +290,7 @@ def main() -> None:
         raise SystemExit("--ra trùng thư mục ảnh vào, sẽ ghi đè ảnh gốc.")
     tep = sorted(p for p in args.anh.iterdir() if p.suffix.lower() in DUOI_ANH) if args.anh.is_dir() else [args.anh]
     may = NhanBien(args.model, args.model_xe, args.imgsz, args.device, args.model_doc, args.model_nen)
+    cau_hinh(may, args)
     args.ra.mkdir(parents=True, exist_ok=True)
     dong = []
     for p in tep:

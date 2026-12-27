@@ -8,6 +8,7 @@ nhan_bien_video.py --huong vao/ra tự ghi vào đây. Xem và sửa trên trang
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import sqlite3
 from contextlib import closing
@@ -40,6 +41,19 @@ CREATE TABLE IF NOT EXISTS qua_cong (
     bo INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS theo_bien ON qua_cong (bien, luc);
+CREATE TABLE IF NOT EXISTS nhat_ky (
+    id INTEGER PRIMARY KEY, ma INTEGER NOT NULL, luc TEXT DEFAULT CURRENT_TIMESTAMP,
+    cu TEXT, moi TEXT, chac_cu INTEGER, chac_moi INTEGER, bo INTEGER, sua_tay INTEGER
+);
+CREATE TRIGGER IF NOT EXISTS sua_luot AFTER UPDATE OF bien, chac, bo, sua_tay ON qua_cong
+WHEN OLD.bien != NEW.bien OR OLD.chac != NEW.chac OR OLD.bo != NEW.bo OR OLD.sua_tay != NEW.sua_tay
+BEGIN
+    INSERT INTO nhat_ky(ma, cu, moi, chac_cu, chac_moi, bo, sua_tay)
+    VALUES (NEW.ma, OLD.bien, NEW.bien, OLD.chac, NEW.chac, NEW.bo, NEW.sua_tay);
+END;
+CREATE TABLE IF NOT EXISTS doi_chieu (
+    ma INTEGER PRIMARY KEY, mau TEXT, vao INTEGER, lech REAL, ly_do TEXT
+);
 """
 
 
@@ -52,7 +66,7 @@ class SoXe:
 
     def __init__(self, thu_muc: Path = THU_MUC):
         self.thu_muc = Path(thu_muc)
-        self.thu_muc.mkdir(parents=True, exist_ok=True)
+        self.thu_muc.mkdir(mode=0o700, parents=True, exist_ok=True)
         with closing(self._mo()) as db, db:
             db.executescript(TAO_BANG)
 
@@ -70,6 +84,42 @@ class SoXe:
             "INSERT INTO qua_cong (luc, huong, bien, chac, loai, sua_tay) VALUES (?, ?, ?, ?, ?, ?)",
             (viet_gio(luc or datetime.now()), huong, chuan_hoa(bien), int(chac), loai, int(sua_tay)),
         )
+
+    def ghi_cong(self, huong, bien, chac, loai, mau, luc):
+        """So khớp và ghi trong cùng giao dịch. Màu chỉ có thể hạ độ tin cậy."""
+        if huong not in HUONG:
+            raise ValueError(huong)
+        bien = chuan_hoa(bien)
+        vao = lech = None
+        ly_do = ""
+        with closing(self._mo()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if bien:
+                truoc = db.execute(
+                    "SELECT q.ma,q.huong,q.loai,q.chac,d.mau FROM qua_cong q LEFT JOIN doi_chieu d ON q.ma=d.ma "
+                    "WHERE q.bo=0 AND q.bien=? AND q.luc<=? ORDER BY q.luc DESC,q.ma DESC LIMIT 1",
+                    (bien, viet_gio(luc))).fetchone()
+                if huong == "vao":
+                    if truoc and (truoc[1] == "vao" or not truoc[3]):
+                        ly_do = "lượt trước chưa kết thúc rõ ràng"
+                elif not truoc or truoc[1] != "vao":
+                    ly_do = "thiếu lượt vào"
+                else:
+                    vao, _, loai_cu, ro, cu = truoc
+                    if not ro or not cu:
+                        ly_do = "thiếu đối chứng"
+                    elif loai_cu != loai:
+                        ly_do = "khác loại xe"
+                    else:
+                        lech = cv2.compareHist(np.float32(json.loads(cu)), mau, cv2.HISTCMP_BHATTACHARYYA)
+                        if lech > 0.55:
+                            ly_do = "khác màu"
+            ma = db.execute(
+                "INSERT INTO qua_cong(luc,huong,bien,chac,loai) VALUES (?,?,?,?,?)",
+                (viet_gio(luc), huong, bien, int(chac and not ly_do), loai)).lastrowid
+            db.execute("INSERT INTO doi_chieu VALUES(?,?,?,?,?)",
+                       (ma, json.dumps(mau.tolist()), vao, lech, ly_do))
+        return ma, ly_do
 
     def luu_anh(self, ma: int, anh: np.ndarray, anh_bien: np.ndarray) -> None:
         """Ảnh toàn cảnh và ảnh biển, mỗi ngày một thư mục."""
@@ -97,7 +147,9 @@ class SoXe:
 
     def bang(self) -> pd.DataFrame:
         with closing(self._mo()) as db:
-            b = pd.read_sql_query("SELECT * FROM qua_cong WHERE bo = 0 ORDER BY luc, ma", db)
+            b = pd.read_sql_query(
+                "SELECT q.*, (d.ma IS NOT NULL AND q.chac=0) AS cho_duyet FROM qua_cong q "
+                "LEFT JOIN doi_chieu d ON d.ma=q.ma WHERE q.bo=0 ORDER BY q.luc,q.ma", db)
         return b.astype({"chac": bool, "sua_tay": bool}).drop(columns="bo")
 
     def lan_truoc(self, ma: int) -> tuple[str, str] | None:
@@ -108,6 +160,14 @@ class SoXe:
                 "WHERE t.bien = n.bien AND t.bo = 0 AND (t.luc, t.ma) < (n.luc, n.ma) ORDER BY t.luc DESC, t.ma DESC LIMIT 1",
                 (ma,),
             ).fetchone()
+
+    def sao_luu(self, tep: Path):
+        """Chụp nhất quán CSDL đang chạy, không ghi đè bản cũ. Không bao gồm thư mục ảnh."""
+        tep.touch(mode=0o600, exist_ok=False)
+        with closing(self._mo()) as db, closing(sqlite3.connect(tep)) as ban:
+            db.backup(ban)
+            if ban.execute("PRAGMA integrity_check").fetchone() != ("ok",):
+                raise RuntimeError("Sao lưu không đạt kiểm tra toàn vẹn")
 
     def xoa_anh_cu(self, giu_ngay: int) -> None:
         """Xóa ảnh cũ hơn giu_ngay ngày cho khỏi đầy ổ đĩa, các dòng trong sổ vẫn còn."""
@@ -123,6 +183,12 @@ def ghep_luot(b: pd.DataFrame) -> pd.DataFrame:
     trong_bai: dict[str, dict] = {}
 
     for r in b[b["bien"] != ""].itertuples():
+        if getattr(r, "cho_duyet", False):
+            # Chưa được duyệt thì không đóng hoặc thay phiên gửi xe đang có.
+            vao = r.huong == "vao"
+            luot.append(dict(bien=r.bien, loai=r.loai, vao=r.luc if vao else "", ra="" if vao else r.luc,
+                             ghi_chu="chờ xác nhận", ma_vao=r.ma if vao else 0, ma_ra=0 if vao else r.ma))
+            continue
         if r.huong == "vao":
             if r.bien in trong_bai:
                 trong_bai[r.bien]["ghi_chu"] = "không thấy lúc ra"
@@ -154,12 +220,16 @@ def con_trong_bai(luot: pd.DataFrame) -> pd.DataFrame:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--so", type=Path, default=THU_MUC, help="thư mục sổ xe")
+    ap.add_argument("--sao-luu", type=Path, help="sao lưu SQLite sang tệp mới")
     ap.add_argument("--xuat", type=Path, help="ghi tất cả các lượt ra tệp CSV")
     args = ap.parse_args()
     if not (args.so / "so_xe.db").is_file():
         raise SystemExit(f"Chưa có sổ trong {args.so}")
 
-    b = SoXe(args.so).bang()
+    so = SoXe(args.so)
+    if args.sao_luu:
+        so.sao_luu(args.sao_luu)
+    b = so.bang()
     luot = ghep_luot(b)
     trong = con_trong_bai(luot)
     print(f"{len(trong)} xe trong bãi, {(~b['chac']).sum()} lần qua cổng chưa đọc chắc")

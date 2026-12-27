@@ -23,7 +23,7 @@ import pandas as pd
 from ultralytics.utils import torch_utils
 
 from doc_bien import dung_dang, giai_ma, khoang_cach
-from nhan_bien import CONF_CHU, XE, XE_DAP, NhanBien, VatThe, cat, chua_tam, dien_tich, ten_loai, ve
+from nhan_bien import cau_hinh, tuy_chon, CONF_CHU, XE, XE_DAP, NhanBien, VatThe, cat, chua_tam, dien_tich, ten_loai, ve
 from so_xe import HUONG, THU_MUC, SoXe
 
 SO_LAN_MIN = 2  # biển chỉ hiện ở một khung thì dễ là báo nhầm
@@ -39,7 +39,7 @@ TEN_HAI_BANH = {"xe dap", "xe may", "xe may dien"}
 GIAY_GOP = 30.0  # cùng biển số nhưng cách nhau lâu hơn thì là lượt khác, như xe vào rồi ra
 
 
-@dataclass
+@dataclass(eq=False)
 class VetBien:
     dau: tuple[float, float, float, float]
     tu: float
@@ -50,6 +50,7 @@ class VetBien:
     ro_nhat: tuple[float, np.ndarray, np.ndarray] | None = None  # điểm, ảnh toàn cảnh, ảnh biển
     ma: int | None = None  # số dòng trong sổ xe
     so_bien: int = 0  # số khung thấy biển trên xe, chỉ dùng khi theo dõi cả chiếc xe
+    ro: Counter = field(default_factory=Counter)
     phieu: Counter = field(default_factory=Counter)
     tong: np.ndarray | float = 0.0  # điểm cộng dồn của từng ký tự ở từng ô
     conf: dict[str, list[float]] = field(default_factory=dict)
@@ -58,8 +59,11 @@ class VetBien:
         self.hop, self.den = bien["hop"], giay
         self.so_lan += 1
         if bien["chu"]:
-            self.phieu[bien["chu"]] += bien["conf_chu"] ** 2
-            self.tong = self.tong + bien["conf_chu"] * np.log(bien["bang"] + 1e-3)
+            q = bien.get("chat_luong", 1.0)
+            if bien["chac"] and bien["conf_chu"] >= CONF_CHU and q >= 0.5:
+                self.ro[bien["chu"]] += 1
+            self.phieu[bien["chu"]] += q * bien["conf_chu"] ** 2
+            self.tong = self.tong + q * bien["conf_chu"] * np.log(bien["bang"] + 1e-3)
             self.conf.setdefault(bien["chu"], []).append(bien["conf_chu"])
 
     def giu_anh(self, bien: dict, anh: np.ndarray, diem: float) -> None:
@@ -87,7 +91,7 @@ class VetBien:
 
 def ghi_duoc(vet: VetBien) -> bool:
     """Đủ để báo chắc vào sổ. Đọc rõ nhưng mới thấy ở một khung thì vẫn cần người xem lại."""
-    return vet.chac and vet.so_lan >= SO_LAN_MIN
+    return vet.chac and vet.ro[vet.chu] >= SO_LAN_MIN
 
 
 def khac_xe(vet: VetBien, bien: dict) -> bool:
@@ -151,10 +155,10 @@ class TheoDoi:
             if v.so_lan < SO_LAN_MIN:
                 continue
             d = cuoi.get(v.chu) if v.chu else None
-            if d is None or v.tu - d["den_giay"] > GIAY_GOP:
+            if d is None or v.tu <= d["den_giay"] or v.tu - d["den_giay"] > GIAY_GOP:
                 d = cuoi[v.chu] = {"chu": v.chu, "chac": False, "so_lan": 0, "tu_giay": v.tu, "den_giay": v.den}
                 luot.append(d)
-            d["chac"] |= v.chac
+            d["chac"] |= ghi_duoc(v)
             d["so_lan"] += v.so_lan
             d["den_giay"] = max(d["den_giay"], v.den)
         return pd.DataFrame(luot, columns=["chu", "chac", "so_lan", "tu_giay", "den_giay"]).round(2)
@@ -170,16 +174,20 @@ class GhiSo:
     @staticmethod
     def cung_luot(cu: VetBien, vet: VetBien) -> bool:
         """Xe đứng ở cổng bị che một lúc thì vết đứt làm đôi, nhưng vẫn là một lượt."""
-        if vet.tu - cu.den > GIAY_GOP or not vet.chu:
+        if not 0 < vet.tu - cu.den <= GIAY_GOP or not vet.chu or not cu.chu:
             return False
         # Hai biển cùng có mặt trong một khung hình thì chắc chắn là hai xe.
-        return cu.chu == vet.chu or (cu.den < vet.tu and not (cu.chac and vet.chac) and khoang_cach(cu.chu, vet.chu) < KHAC_CHU)
+        if do_lech(cu.hop, vet.dau) > 1.5 or (cu.loai in TEN_HAI_BANH) != (vet.loai in TEN_HAI_BANH):
+            return False
+        return cu.chu == vet.chu or (not (cu.chac and vet.chac) and khoang_cach(cu.chu, vet.chu) == 1)
 
     def ghi(self, vet: VetBien, giay: float) -> bool:
         """Thêm dòng mới hoặc sửa dòng đã ghi của lượt này. Trả về True nếu là lượt mới."""
         self.gan_day = [v for v in self.gan_day if giay - v.den <= GIAY_GOP + GIAY_CHAM]
         cu = next((v for v in reversed(self.gan_day) if vet.ma is None and self.cung_luot(v, vet)), None)
         if cu is not None:
+            self.gan_day.remove(cu)
+            vet.ro.update(cu.ro)
             vet.ma, vet.phieu, vet.so_lan = cu.ma, cu.phieu + vet.phieu, cu.so_lan + vet.so_lan
             vet.tong = cu.tong + vet.tong
             for chu, conf in cu.conf.items():
@@ -329,7 +337,7 @@ def chay_tep(may: NhanBien, tep: Path, buoc: int, ra: Path) -> None:
             vat_the, bien = may(anh)
             nhan = [b for b in bien if b["xe"]]
             for b, vet in zip(nhan, theo_doi.cap_nhat(nhan, giay)):
-                b["chu"], b["chac"] = vet.chu, vet.chac
+                b["chu"], b["chac"] = vet.chu, ghi_duoc(vet)
             hinh = ve(anh, vat_the, bien)
             if ghi is None:
                 ghi = cv2.VideoWriter(str(ra / f"{tep.stem}_kq.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), fps / buoc, hinh.shape[1::-1])
@@ -368,7 +376,7 @@ def chay_camera(may: NhanBien, nguon: int | str, huong: str, so: SoXe, giu_ngay:
             nhan = [b for b in bien if b["xe"] and trong_vung(b["hop"], vung, anh)]
             for b, vet in zip(nhan, theo_bien.cap_nhat(nhan, giay)):
                 vet.loai = ten_loai(b["xe"], b)
-                vet.giu_anh(b, anh, b["conf_chu"])
+                vet.giu_anh(b, anh, b["conf_chu"] * b.get("chat_luong", 1.0))
                 if ghi_duoc(vet) and vet.ma is None and ghi.ghi(vet, giay):
                     print(ghi.loi_nhan(vet), flush=True)
             xe = xe_qua_cong(vat_the, nhan, len(anh)) if anh is not None else []
@@ -406,6 +414,7 @@ def main() -> None:
     ap.add_argument("--device", default=None)
     ap.add_argument("--luong", type=int, help="số luồng CPU được dùng. Chạy hai cổng trên máy 4 nhân thì đặt 2 cho mỗi cổng, không thì giành nhau rất chậm")
     ap.add_argument("--ra", type=Path, default=Path("ket_qua/video"), help="với tệp video, nơi ghi kết quả")
+    tuy_chon(ap)
     args = ap.parse_args()
     if args.buoc < 1 or args.giu_ngay < 0 or (args.luong is not None and args.luong < 1):
         raise SystemExit("--buoc và --luong phải từ 1 trở lên, --giu-ngay không được âm.")
@@ -413,6 +422,7 @@ def main() -> None:
     if args.luong:
         torch_utils.NUM_THREADS = args.luong  # Ultralytics tự đặt lại số luồng của torch theo biến này
     may = NhanBien(args.model, args.model_xe, args.imgsz, args.device, args.model_doc, args.model_nen)
+    cau_hinh(may, args)
     if Path(args.video).is_file():
         chay_tep(may, Path(args.video), args.buoc, args.ra)
     else:

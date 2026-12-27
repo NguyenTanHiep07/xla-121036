@@ -107,20 +107,41 @@ def test_bien_doi_ra_co_chuan():
     rng = np.random.default_rng(0)
     for co in ((14, 26), (60, 300), (300, 280)):
         for _ in range(30):
-            assert td.bien_doi(np.full(co, 128, np.uint8), rng).shape == (db.CAO, db.RONG)
+            for xau in (False, True):
+                assert td.bien_doi(np.full(co, 128, np.uint8), rng, xau).shape == (db.CAO, db.RONG)
 
 
-def test_nap_mo_hinh_cu(tmp_path):
-    """Tệp của bản chưa có phần thêm vẫn nạp được và đọc y như trước, tệp của mô hình khác thì báo lỗi."""
-    model = db.DocBien().eval()
-    cu = {k: v for k, v in model.state_dict().items() if not k.startswith(("them.", "tron_them."))}
-    torch.save(cu, tmp_path / "cu.pt")
+def test_noi_mo_hinh_nho_thanh_lon(tmp_path):
+    """Mới nới ra thì đọc y như mô hình nhỏ, lưu rồi nạp lại vẫn là mô hình lớn. Tệp của mô hình khác thì báo lỗi."""
+    nho = db.DocBien().eval()
+    torch.save(nho.state_dict(), tmp_path / "nho.pt")
+    lon = db.nap(tmp_path / "nho.pt", "cpu", lon=True)
     x = torch.randn(2, 1, db.CAO, db.RONG)
     with torch.no_grad():
-        assert torch.allclose(db.nap(tmp_path / "cu.pt", "cpu")(x), model(x), atol=1e-5)
-    torch.save({k: v for k, v in cu.items() if k != "vi_tri"}, tmp_path / "la.pt")
+        assert torch.allclose(lon(x), nho(x), atol=1e-5)
+    torch.save(lon.state_dict(), tmp_path / "lon.pt")
+    assert len(db.nap(tmp_path / "lon.pt", "cpu").them) == 2 and len(db.nap(tmp_path / "nho.pt", "cpu").them) == 0
+    torch.save({k: v for k, v in nho.state_dict().items() if k != "vi_tri"}, tmp_path / "la.pt")
     with pytest.raises(ValueError):
         db.nap(tmp_path / "la.pt", "cpu")
+
+
+def test_bien_mo_moi_doc_lai():
+    class Gia:
+        def __init__(self, chu, conf):
+            self.bang = np.full((db.SO_O, db.TRONG + 1), (1 - conf) / db.TRONG)
+            self.bang[range(db.SO_O), db.ma_hoa(chu)] = conf
+            self.so_anh = 0
+
+        def xac_suat(self, ds):
+            self.so_anh += len(ds)
+            return [self.bang for _ in ds]
+
+    ds = [np.zeros((40, 60), np.uint8)] * 2
+    for conf, chu, doc_lai in ((0.9, "30M12345", 0), (0.2, "30N12345", 2)):
+        mo = Gia("30N12345", 0.6)
+        kq = db.DocHaiBuoc(Gia("30M12345", conf), mo).xac_suat(ds)
+        assert [db.chon_chu(b)[0] for b in kq] == [chu] * 2 and mo.so_anh == doc_lai
 
 
 def test_nhoe_giu_co_va_do_sang():
