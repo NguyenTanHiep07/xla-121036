@@ -85,8 +85,8 @@ def test_xe_khac_vao_dung_cho_cu_thi_tach():
 
 def test_xe_vao_roi_ra_la_hai_luot():
     td = TheoDoi()
-    for t in (0, 0.1, GIAY_GOP + 5, GIAY_GOP + 5.1):
-        td.cap_nhat([bien(100, "30A12345")], t)
+    for t, x in ((0, 100), (0.1, 200), (GIAY_GOP + 5, 100), (GIAY_GOP + 5.1, 200)):
+        td.cap_nhat([bien(x, "30A12345")], t)
     assert list(td.ket_qua()["tu_giay"]) == [0, GIAY_GOP + 5]
 
 
@@ -148,3 +148,10 @@ def test_camera_mat_tin_hieu_thi_noi_lai(monkeypatch, capsys):
     assert next(khung)[1] >= 100
     ra = capsys.readouterr().out
     assert ra.count("Mất tín hiệu") == 1 and ra.count("Đã nối lại") == 1
+
+
+def test_xe_dau_bi_che_lau_van_la_mot_luot():
+    td = TheoDoi()
+    for t in (0, 0.1, GIAY_GOP + 30, GIAY_GOP + 30.1):
+        td.cap_nhat([bien(100, "30A12345")], t)
+    assert list(td.ket_qua()["so_lan"]) == [4]

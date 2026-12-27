@@ -132,7 +132,7 @@ def test_chi_kip_thay_mot_khung_thi_ghi_la_chua_chac(so):
 
 
 def test_quay_lai_sau_mot_luc_la_luot_moi(so):
-    khung = [(t, [bien("59X123456")]) for t in (0, 0.5, GIAY_GOP + 5, GIAY_GOP + 5.5)]
+    khung = [(t, [bien("59X123456", x=x)]) for t, x in ((0, 100), (0.5, 300), (GIAY_GOP + 5, 100), (GIAY_GOP + 5.5, 300))]
     assert len(chay(so, khung)) == 2
 
 

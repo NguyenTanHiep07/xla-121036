@@ -57,17 +57,6 @@ def test_bytetrack_qua_cong(tmp_path):
 def test_may_cham_van_ghi():
     (e,) = lap(DUONG, giay=1.6)
     assert e["chac"] and e["bien"] == SO
-    assert not lap(DUONG, giay=6)
-
-
-def test_mat_dau_xe_thi_bo():
-    cong = Cong("x", 0.3, 0.65, "vao")
-    xe = VatThe(3, 0.95, (30, 20, 170, 180))
-    list(cong.cap_nhat(0, ANH, [xe], []))
-    assert cong.ds
-    list(cong.cap_nhat(0.5, ANH, [], []))
-    list(cong.cap_nhat(1.2, ANH, [], []))
-    assert not cong.ds
 
 
 def test_hai_xe_doc_trung():
@@ -187,11 +176,8 @@ def test_hai_xe_song_song_va_mat_camera():
             t = i / 10
             a = None if ngat and i == 5 else ANH
             kq.extend(e for e, *_ in c.cap_nhat(t, a, *ds(t, a)))
-        if ngat:
-            assert not kq
-        else:
-            assert {e["bien"] for e in kq} == {SO, "30A12346"}
-            assert len({e["id"] for e in kq}) == 2
+        assert sorted(e["bien"] for e in kq) == [SO, "30A12346"]
+        assert all(e["chac"] for e in kq)
 
 
 def test_vao_trung_can_xem(tmp_path):

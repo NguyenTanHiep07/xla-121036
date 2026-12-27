@@ -37,6 +37,10 @@ CAO_XE_QUA = 0.35  # và cao ít nhất chừng này so với khung hình, để
 HAI_BANH = {1, 3}  # xe đạp, xe máy
 TEN_HAI_BANH = {"xe dap", "xe may", "xe may dien"}
 GIAY_GOP = 30.0  # cùng biển số nhưng cách nhau lâu hơn thì là lượt khác, như xe vào rồi ra
+GIAY_DAU = 600.0  # riêng xe đứng nguyên một chỗ, bị người hay xe khác che, thì chờ lâu hơn
+LECH_DAU = 0.5  # hiện lại lệch chưa tới nửa bề rộng hộp thì coi là vẫn đứng chỗ cũ
+GIAY_DUNG = 10.0  # xe dừng ở cổng mà vẫn đọc chưa chắc thì ghi luôn cho người trực xem, đọc rõ hơn thì sửa lại dòng đó
+SO_NHO = 200  # xe đậu cả ngày trước camera thì chỉ nhớ chừng này lần đọc gần nhất
 
 
 @dataclass(eq=False)
@@ -49,22 +53,29 @@ class VetBien:
     loai: str = ""
     ro_nhat: tuple[float, np.ndarray, np.ndarray] | None = None  # điểm, ảnh toàn cảnh, ảnh biển
     ma: int | None = None  # số dòng trong sổ xe
+    da_chac: bool = False  # dòng đó đã ghi là đọc chắc
+    co_san: bool = False  # xe đứng sẵn từ trước khi mở chương trình, sổ đã có rồi
     so_bien: int = 0  # số khung thấy biển trên xe, chỉ dùng khi theo dõi cả chiếc xe
     ro: Counter = field(default_factory=Counter)
     phieu: Counter = field(default_factory=Counter)
     tong: np.ndarray | float = 0.0  # điểm cộng dồn của từng ký tự ở từng ô
     conf: dict[str, list[float]] = field(default_factory=dict)
+    luc: list[float] = field(default_factory=list)  # giây của các khung hình có biển này
 
     def them(self, bien: dict, giay: float) -> None:
         self.hop, self.den = bien["hop"], giay
         self.so_lan += 1
+        self.luc.append(giay)
+        del self.luc[:-SO_NHO]
         if bien["chu"]:
             q = bien.get("chat_luong", 1.0)
             if bien["chac"] and bien["conf_chu"] >= CONF_CHU and q >= 0.5:
                 self.ro[bien["chu"]] += 1
             self.phieu[bien["chu"]] += q * bien["conf_chu"] ** 2
             self.tong = self.tong + q * bien["conf_chu"] * np.log(bien["bang"] + 1e-3)
-            self.conf.setdefault(bien["chu"], []).append(bien["conf_chu"])
+            conf = self.conf.setdefault(bien["chu"], [])
+            conf.append(bien["conf_chu"])
+            del conf[:-SO_NHO]
 
     def giu_anh(self, bien: dict, anh: np.ndarray, diem: float) -> None:
         """Nhớ khung hình có điểm cao nhất để lưu vào sổ."""
@@ -98,10 +109,25 @@ def khac_xe(vet: VetBien, bien: dict) -> bool:
     return vet.chac and bien["chac"] and khoang_cach(vet.chu, bien["chu"]) >= KHAC_CHU
 
 
+def cung_bien(vet: VetBien, bien: dict) -> bool:
+    return bien["chac"] and vet.chac and vet.chu == bien["chu"]
+
+
 def do_lech(a, b) -> float:
     """Khoảng cách hai tâm, tính theo bề rộng biển lớn hơn."""
     dx, dy = (a[0] + a[2] - b[0] - b[2]) / 2, (a[1] + a[3] - b[1] - b[3]) / 2
     return (dx * dx + dy * dy) ** 0.5 / max(a[2] - a[0], b[2] - b[0], 1e-6)
+
+
+def cho_cu(cu: VetBien, vet: VetBien) -> bool:
+    """Xe đứng yên bị che một lúc rồi hiện lại đúng chỗ cũ."""
+    return 0 < vet.tu - cu.den <= GIAY_DAU and do_lech(cu.hop, vet.dau) <= LECH_DAU
+
+
+def di_tiep(cu: VetBien, vet: VetBien) -> bool:
+    """Xe đang chạy thì mất dấu, vài giây sau hiện ra ở phía trước. Xe khác tới sau thì phải hiện ra từ phía sau."""
+    (x0, y0), (x1, y1), (x2, y2) = (((h[0] + h[2]) / 2, (h[1] + h[3]) / 2) for h in (cu.dau, cu.hop, vet.dau))
+    return 0 < vet.tu - cu.den <= GIAY_CHAM and (x1 - x0) * (x2 - x1) + (y1 - y0) * (y2 - y1) > 0
 
 
 def phan_chung(nho, to) -> float:
@@ -127,12 +153,13 @@ class TheoDoi:
         self.xong += het
         self.lan_truoc = giay
         cap = sorted(
-            ((do_lech(v.hop, b["hop"]), i, j) for i, v in enumerate(con) for j, b in enumerate(bien) if not khac_xe(v, b)), key=lambda c: c[0]
+            ((not cung_bien(v, b), do_lech(v.hop, b["hop"]), i, j) for i, v in enumerate(con) for j, b in enumerate(bien) if not khac_xe(v, b)),
+            key=lambda c: c[:2],
         )
         vet_cua: dict[int, VetBien] = {}
         da_dung = set()
-        for lech, i, j in cap:
-            if lech <= self.lech_max and i not in da_dung and j not in vet_cua:
+        for khac_bien, lech, i, j in cap:  # cùng biển số thì dù chạy nhanh, cách xa vẫn là một xe
+            if (not khac_bien or lech <= self.lech_max) and i not in da_dung and j not in vet_cua:
                 vet_cua[j] = con[i]
                 da_dung.add(i)
         for j, b in enumerate(bien):
@@ -150,14 +177,15 @@ class TheoDoi:
     def ket_qua(self) -> pd.DataFrame:
         """Mỗi lượt xe một dòng. Vết bị đứt nhưng đọc ra cùng một biển số thì gộp lại."""
         luot: list[dict] = []
-        cuoi: dict[str, dict] = {}
+        cuoi: dict[str, tuple[dict, VetBien]] = {}
         for v in sorted(self.xong + self.vet, key=lambda v: v.tu):
             if v.so_lan < SO_LAN_MIN:
                 continue
-            d = cuoi.get(v.chu) if v.chu else None
-            if d is None or v.tu <= d["den_giay"] or v.tu - d["den_giay"] > GIAY_GOP:
-                d = cuoi[v.chu] = {"chu": v.chu, "chac": False, "so_lan": 0, "tu_giay": v.tu, "den_giay": v.den}
+            d, cu = cuoi.get(v.chu, (None, None)) if v.chu else (None, None)
+            if d is None or v.tu <= d["den_giay"] or v.tu - d["den_giay"] > GIAY_GOP and not cho_cu(cu, v):
+                d = {"chu": v.chu, "chac": False, "so_lan": 0, "tu_giay": v.tu, "den_giay": v.den}
                 luot.append(d)
+            cuoi[v.chu] = d, v
             d["chac"] |= ghi_duoc(v)
             d["so_lan"] += v.so_lan
             d["den_giay"] = max(d["den_giay"], v.den)
@@ -165,35 +193,74 @@ class TheoDoi:
 
 
 class GhiSo:
-    """Ghi xe qua cổng vào sổ: xe đọc chắc thì ghi ngay, xe chưa chắc thì đợi nó đi khỏi mới ghi."""
+    """Ghi xe qua cổng vào sổ: xe đọc chắc thì ghi ngay, xe chưa chắc thì đợi nó đi khỏi hoặc dừng lại một lúc mới ghi."""
 
     def __init__(self, so: SoXe, huong: str):
         self.so, self.huong = so, huong
         self.gan_day: list[VetBien] = []
+        self.khong_bien: list[VetBien] = []  # xe vừa ghi mà không thấy biển
+        self.mo_luc: float | None = None  # giây của khung hình đầu tiên
 
     @staticmethod
     def cung_luot(cu: VetBien, vet: VetBien) -> bool:
         """Xe đứng ở cổng bị che một lúc thì vết đứt làm đôi, nhưng vẫn là một lượt."""
-        if not 0 < vet.tu - cu.den <= GIAY_GOP or not vet.chu or not cu.chu:
-            return False
         # Hai biển cùng có mặt trong một khung hình thì chắc chắn là hai xe.
-        if do_lech(cu.hop, vet.dau) > 1.5 or (cu.loai in TEN_HAI_BANH) != (vet.loai in TEN_HAI_BANH):
+        if not vet.chu or not cu.chu or not set(cu.luc).isdisjoint(vet.luc):
             return False
-        return cu.chu == vet.chu or (not (cu.chac and vet.chac) and khoang_cach(cu.chu, vet.chu) == 1)
+        gan = vet.tu - cu.den <= GIAY_GOP
+        if cu.chu == vet.chu:
+            return gan or cho_cu(cu, vet)  # đang chạy mà mất dấu thì lúc thấy lại đã ở chỗ khác
+        if vet.tu <= cu.den or (cu.loai in TEN_HAI_BANH) != (vet.loai in TEN_HAI_BANH) or not (gan and do_lech(cu.hop, vet.dau) <= 1.5 or cho_cu(cu, vet)):
+            return False
+        return not (cu.chac and vet.chac) and khoang_cach(cu.chu, vet.chu) == 1
+
+    def da_ghi_khong_bien(self, vet: VetBien) -> VetBien | None:
+        """Xe này lúc nãy bị che biển nên đã ghi một dòng trống, giờ mới thấy biển."""
+        for x in self.khong_bien:
+            if 0 <= vet.tu - x.den <= GIAY_GOP and chua_tam(x.hop, vet.dau, 0.1) and (x.loai in TEN_HAI_BANH) == (vet.loai in TEN_HAI_BANH):
+                return x
+        return None
+
+    def da_co_san(self, vet: VetBien) -> int | None:
+        """Xe đứng sẵn trong khung hình lúc mở chương trình, mà lần cuối trong sổ cũng đi hướng này."""
+        if vet.tu != self.mo_luc or not vet.chac:
+            return None
+        cuoi = self.so.lan_cuoi(vet.chu, datetime.now() - timedelta(days=1))
+        return cuoi[0] if cuoi and cuoi[1] == self.huong else None
 
     def ghi(self, vet: VetBien, giay: float) -> bool:
-        """Thêm dòng mới hoặc sửa dòng đã ghi của lượt này. Trả về True nếu là lượt mới."""
-        self.gan_day = [v for v in self.gan_day if giay - v.den <= GIAY_GOP + GIAY_CHAM]
+        """Thêm dòng mới hoặc sửa dòng đã ghi của lượt này. Trả về True nếu có điều mới cần báo."""
+        if vet.co_san:
+            return False
+        self.gan_day = [v for v in self.gan_day if giay - v.den <= GIAY_DAU + GIAY_CHAM]
         cu = next((v for v in reversed(self.gan_day) if vet.ma is None and self.cung_luot(v, vet)), None)
+        if cu is not None and vet.tu - cu.den > GIAY_GOP:
+            cuoi = self.so.lan_cuoi(cu.chu, datetime.now() - timedelta(days=1))
+            if cuoi and cuoi[1] != self.huong:  # trong lúc đó xe đã qua cổng kia
+                cu = None
         if cu is not None:
             self.gan_day.remove(cu)
             vet.ro.update(cu.ro)
-            vet.ma, vet.phieu, vet.so_lan = cu.ma, cu.phieu + vet.phieu, cu.so_lan + vet.so_lan
+            vet.ma, vet.da_chac, vet.co_san = cu.ma, cu.da_chac, cu.co_san
+            vet.phieu, vet.so_lan = cu.phieu + vet.phieu, cu.so_lan + vet.so_lan
             vet.tong = cu.tong + vet.tong
+            vet.luc = sorted({*cu.luc, *vet.luc})[-SO_NHO:]
+            if cu.den > vet.den:
+                vet.hop, vet.den = cu.hop, cu.den
             for chu, conf in cu.conf.items():
                 vet.conf[chu] = conf + vet.conf.get(chu, [])
             if cu.ro_nhat[0] >= vet.ro_nhat[0]:
                 vet.ro_nhat = cu.ro_nhat
+        elif vet.ma is None and (ma := self.da_co_san(vet)) is not None:
+            vet.ma, vet.co_san = ma, True
+        elif vet.ma is None and (x := self.da_ghi_khong_bien(vet)) is not None:
+            self.khong_bien.remove(x)
+            vet.ma = x.ma
+        if vet.co_san:
+            vet.ro_nhat = (float("inf"), None, None)
+            if vet not in self.gan_day:
+                self.gan_day.append(vet)
+            return False
         moi = vet.ma is None
         if moi:
             vet.ma = self.so.them(self.huong, vet.chu, ghi_duoc(vet), vet.loai, datetime.now() - timedelta(seconds=giay - vet.tu))
@@ -205,6 +272,8 @@ class GhiSo:
             vet.ro_nhat = (diem, None, None)  # đã ghi ra đĩa thì khỏi giữ trong bộ nhớ
         if vet not in self.gan_day:
             self.gan_day.append(vet)
+        moi |= ghi_duoc(vet) and not vet.da_chac
+        vet.da_chac |= ghi_duoc(vet)
         return moi
 
     def ghi_khong_bien(self, xe: VetBien, giay: float) -> bool:
@@ -216,13 +285,20 @@ class GhiSo:
         for v in self.gan_day:  # vết của xe bị đứt, đoạn kia đã thấy biển
             if (v.loai in TEN_HAI_BANH) != (xe.loai in TEN_HAI_BANH):
                 continue
-            sau = 0 <= xe.tu - v.den <= GIAY_CHAM and chua_tam(xe.dau, v.hop, 0.1)
+            sau = 0 <= xe.tu - v.den <= GIAY_GOP and chua_tam(xe.dau, v.hop, 0.1)
             truoc = 0 <= v.tu - xe.den <= GIAY_CHAM and chua_tam(xe.hop, v.dau, 0.1)
             cung_luc = v.tu < xe.den and xe.tu < v.den and (chua_tam(xe.dau, v.hop, 0.3) or chua_tam(xe.hop, v.hop, 0.3))
             if sau or truoc or cung_luc:
                 return False
+        self.khong_bien = [v for v in self.khong_bien if giay - v.den <= GIAY_DAU + GIAY_CHAM]
+        for v in self.khong_bien:
+            if (v.loai in TEN_HAI_BANH) == (xe.loai in TEN_HAI_BANH) and (cho_cu(v, xe) or di_tiep(v, xe)):
+                v.hop, v.den = xe.hop, xe.den  # vẫn chiếc lúc nãy, vừa bị che
+                return False
         xe.ma = self.so.them(self.huong, "", False, xe.loai, datetime.now() - timedelta(seconds=giay - xe.tu))
         self.so.luu_anh(xe.ma, *xe.ro_nhat[1:])
+        xe.ro_nhat = (xe.ro_nhat[0], None, None)
+        self.khong_bien.append(xe)
         return True
 
     def loi_nhan(self, vet: VetBien) -> str:
@@ -286,7 +362,10 @@ class Camera:
     def _doc(self) -> None:
         mat = False
         while True:
-            co, anh = self.vao.read()
+            try:
+                co, anh = self.vao.read()
+            except cv2.error:  # khung hình hỏng, coi như mất tín hiệu để nối lại
+                co, anh = False, None
             if not co:
                 if not mat:
                     print("Mất tín hiệu camera, đang nối lại...", flush=True)
@@ -357,7 +436,7 @@ def chay_camera(may: NhanBien, nguon: int | str, huong: str, so: SoXe, giu_ngay:
     vao = mo_nguon(nguon)
     if not vao.isOpened():
         raise SystemExit("Không mở được camera, xem lại địa chỉ, mật khẩu và dây mạng.")
-    theo_bien, theo_xe, ghi = TheoDoi(), TheoDoi(lech_max=0.5), GhiSo(so, huong)
+    theo_bien, theo_xe, ghi = TheoDoi(), TheoDoi(lech_max=1.0), GhiSo(so, huong)
     ngay_don = None
     giay = 0.0
 
@@ -372,12 +451,15 @@ def chay_camera(may: NhanBien, nguon: int | str, huong: str, so: SoXe, giu_ngay:
     print(f"Đang xem camera, ghi xe {'vào' if huong == 'vao' else 'ra'} ở {so.thu_muc}", flush=True)
     try:
         for giay, anh in Camera(nguon, vao).cac_khung():
+            if ghi.mo_luc is None and anh is not None:
+                ghi.mo_luc = giay
             vat_the, bien = may(anh) if anh is not None else ([], [])
             nhan = [b for b in bien if b["xe"] and trong_vung(b["hop"], vung, anh)]
             for b, vet in zip(nhan, theo_bien.cap_nhat(nhan, giay)):
                 vet.loai = ten_loai(b["xe"], b)
                 vet.giu_anh(b, anh, b["conf_chu"] * b.get("chat_luong", 1.0))
-                if ghi_duoc(vet) and vet.ma is None and ghi.ghi(vet, giay):
+                dung_lau = vet.ma is None and vet.so_lan >= SO_LAN_MIN and giay - vet.tu >= GIAY_DUNG
+                if (dung_lau or ghi_duoc(vet) and not vet.da_chac) and ghi.ghi(vet, giay):
                     print(ghi.loi_nhan(vet), flush=True)
             xe = xe_qua_cong(vat_the, nhan, len(anh)) if anh is not None else []
             xe = [x for x in xe if trong_vung(x["hop"], vung, anh)]

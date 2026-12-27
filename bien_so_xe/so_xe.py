@@ -129,9 +129,13 @@ class SoXe:
         if k < 1:
             anh = cv2.resize(anh, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
         ten = [f"anh/{luc[:10]}/{ma:07d}_{huong}{duoi}.jpg" for duoi in ("", "_bien")]
-        (self.thu_muc / ten[0]).parent.mkdir(parents=True, exist_ok=True)
-        for t, a in zip(ten, (anh, anh_bien)):
-            ghi_anh(self.thu_muc / t, a)
+        try:
+            (self.thu_muc / ten[0]).parent.mkdir(parents=True, exist_ok=True)
+            for t, a in zip(ten, (anh, anh_bien)):
+                ghi_anh(self.thu_muc / t, a)
+        except (OSError, cv2.error) as e:  # đầy ổ đĩa thì mất ảnh chứ cổng vẫn phải chạy tiếp
+            print(f"Không lưu được ảnh của dòng {ma}: {e}", flush=True)
+            return
         self._chay("UPDATE qua_cong SET anh = ?, anh_bien = ? WHERE ma = ?", (*ten, ma))
 
     def doc_lai(self, ma: int, bien: str, chac: bool, loai: str) -> None:
@@ -159,6 +163,13 @@ class SoXe:
                 "SELECT t.huong, t.luc FROM qua_cong t JOIN qua_cong n ON n.ma = ? "
                 "WHERE t.bien = n.bien AND t.bo = 0 AND (t.luc, t.ma) < (n.luc, n.ma) ORDER BY t.luc DESC, t.ma DESC LIMIT 1",
                 (ma,),
+            ).fetchone()
+
+    def lan_cuoi(self, bien: str, tu: datetime) -> tuple[int, str] | None:
+        """(số dòng, hướng) của lần qua cổng gần nhất của biển số này kể từ lúc tu."""
+        with closing(self._mo()) as db:
+            return db.execute(
+                "SELECT ma, huong FROM qua_cong WHERE bien = ? AND bo = 0 AND luc >= ? ORDER BY luc DESC, ma DESC LIMIT 1", (bien, viet_gio(tu))
             ).fetchone()
 
     def sao_luu(self, tep: Path):
@@ -203,7 +214,8 @@ def ghep_luot(b: pd.DataFrame) -> pd.DataFrame:
                 d = trong_bai.pop(gan[0])
                 d["ghi_chu"] = f"lúc ra đọc là {r.bien}, nên xem lại ảnh"
         if d is None:
-            d = {"bien": r.bien, "loai": r.loai, "vao": "", "ghi_chu": "không thấy lúc vào", "ma_vao": 0}
+            giong = f", trong bãi có {gan[0]} gần giống" if (gan := [k for k in trong_bai if khoang_cach(k, r.bien) == 1]) else ""
+            d = {"bien": r.bien, "loai": r.loai, "vao": "", "ghi_chu": "không thấy lúc vào" + giong, "ma_vao": 0}
             luot.append(d)
         d |= {"ra": r.luc, "ma_ra": r.ma}
 
