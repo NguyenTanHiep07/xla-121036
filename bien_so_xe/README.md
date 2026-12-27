@@ -239,3 +239,53 @@ Trang này không có đăng nhập, nên chỉ mở trên máy của người t
 | `danh_gia_xe/nhan_nham/` | ảnh có biển ngoài xe mà vẫn bị nhận |
 
 Ultralytics (YOLO26) dùng giấy phép AGPL-3.0, mô hình train ra cũng theo giấy phép này.
+
+## Thử cổng một chiều với ByteTrack
+
+Chạy từ thư mục `bien_so_xe` sau khi cài lại `requirements.txt`. Dùng bản ghi trước khi kết nối camera. Cần có các trọng số đã train ở máy, repo không chứa tệp .pt.
+
+```bash
+python cong.py cong_vao.mp4 --truc y --vach 0.35 0.68 --huong vao \
+  --model ket_qua/tim_bien/weights/best.pt --model-doc ket_qua/doc_bien/doc_bien.pt \
+  --model-nen ket_qua/nen/weights/best.pt --chat-luong chat_luong.json --thu-lai
+python danh_gia_cong.py nhan.csv ket_qua/cong/cong_vao.csv --sai-so 1
+```
+
+- Trục y tính từ trên xuống, trục x từ trái qua. Hai số là vị trí A và B theo tỉ lệ toàn ảnh. Chọn sao cho thấy tâm xe từ trước A đến sau B, kể cả khi đặt `--vung`. Đổi thứ tự hai số để đảo chiều chuyển động. `--huong` là nhãn của làn. Mỗi tiến trình xử lý một làn.
+- Tâm xe phải đi từ phía A sang phía B. Quay lại A trước khi qua B sẽ bắt đầu lại. Nếu nhảy qua cả hai vạch giữa hai khung thì cần người kiểm tra. Khi mất tín hiệu hoặc gián đoạn quá một giây, chương trình bỏ trạng thái cũ để tránh nối nhầm. Mất ID giữa hai vạch có thể làm sót lượt. Xe không đọc được biển vẫn có dòng chờ duyệt khi qua B.
+- ByteTrack dùng hộp xe của mô hình có sẵn. Mỗi ID gom phiếu từ biển gắn với chính hộp đó. Nhiều biển cùng xe hoặc các lần đọc chắc mâu thuẫn sẽ chuyển sang xem lại. Cả hai chế độ video đều cần ít nhất hai lần đọc rõ cùng chuỗi để xác nhận. Chế độ cũ đã sửa lỗi gộp hai vết trùng thời gian.
+- Video chỉ ghi CSV. Tạo nhãn `giay,huong,bien` theo thời điểm tâm xe qua B, ví dụ `3.12,vao,30A12345`. Ghép một đối một theo hướng và thời gian, ưu tiên nhiều cặp rồi đến chênh lệch nhỏ nhất. Với xe đồng thời, nên tách riêng từng làn. Tỉ lệ tự động đúng tính trên mọi lượt nhãn, kể cả xe thiếu biển. Lượt thừa được tự xác nhận tính là lỗi. CSV `*_ms.csv` đo từ lúc nhận ảnh đã giải mã đến sau tracking, gồm cả lần đầu, chưa tính giải mã và ghi CSV.
+- Chạy lại với `--nhanh` và `--ra ket_qua/nhanh` để so sánh. Bỏ dò xe đa tỉ lệ khi đã thấy xe rõ có thể làm mất xe khác. Chỉ bật sau khi kiểm tra số lượt sót.
+
+### Camera và sổ
+
+Thay tên video bằng `0` hoặc `ENV` để dùng webcam hoặc biến môi trường `CAMERA_URL`. Dùng `--so ket_qua/so_thu` để thử riêng. Hai cổng dùng chung thư mục. Thêm `--giu-ngay 30` nếu muốn xóa ảnh quá 30 ngày, mặc định giữ lại. SQLite vẫn giữ biển, nhật ký và đặc trưng màu. Chỉ cho tài khoản vận hành đọc thư mục này.
+
+Lúc ra, so loại xe và phân bố màu vùng giữa xe với lần vào cùng biển. Khoảng cách Bhattacharyya trên 0,55, thiếu đối chứng hoặc lượt vào lặp lại đều cần kiểm tra. Ngưỡng này chỉ để thử, khác góc máy, quần áo người lái hay ánh sáng đều có thể gây báo nhầm. Xe giống màu vẫn có thể là hai xe khác nhau. Không dùng kết quả để tự mở barie. Lượt chờ duyệt của `cong.py` không đóng phiên gửi xe cho tới khi được xác nhận.
+
+Bảng `doi_chieu` giữ lý do và độ lệch, `nhat_ky` lưu thay đổi biển, trạng thái xác nhận và bỏ lượt theo giờ UTC. Chưa có danh tính người sửa. Sao lưu bằng `python so_xe.py --sao-luu ban_sao.db` với tên tệp mới. Sao chép riêng thư mục ảnh. Không mở Streamlit ra mạng ngoài.
+
+## Thí nghiệm OCR
+
+```bash
+python train_chat_luong.py /duong/dan/vietnamese-license-plate-ocr --ra thu.json
+python do_ocr.py /duong/dan/vietnamese-license-plate-ocr --model ket_qua/doc_bien/doc_bien.pt
+python -m pip install onnx==1.19.1 onnxruntime
+python doc_onnx.py ket_qua/doc_bien/doc_bien.pt
+OMP_NUM_THREADS=2 python do_ocr.py /duong/dan/vietnamese-license-plate-ocr --tap test
+```
+
+`chat_luong.json` là hồi quy logistic học từ 729 ảnh chụp thật thuộc train của [bộ OCR](https://www.kaggle.com/datasets/topkek69/vietnamese-license-plate-ocr), mỗi ảnh có ba bản suy giảm. Chia theo biển với `train_doc.chia`. Đếm số cặp mà điểm ảnh gốc cao hơn biến thể tạo bằng phần mềm.
+
+| Tập | Nhòe | Lóa | Tối |
+|---|---:|---:|---:|
+| Val | 173/173 | 173/173 | 172/173 |
+| Test | 294/294 | 291/294 | 292/294 |
+
+Phép đo này đánh giá xếp hạng trong từng cặp. Điểm chưa được hiệu chuẩn cho camera thật. `--chat-luong chat_luong.json` đặt trọng số phiếu từ 0,25 tới 1. Khung dưới 0,5 vẫn góp điểm ký tự nhưng không tính vào hai lần đọc rõ. `--thu-lai` chỉ chạy khi OCR chưa chắc, tìm tứ giác để nắn, nâng sáng khi tối và dùng CLAHE. Bảng xác suất trung bình chỉ thay kết quả khi đúng dạng và tăng độ tin cậy. Một ảnh vẫn chỉ có một phiếu.
+
+Khi train tiếp bằng `--tu`, chương trình giữ bản đối chứng nếu ghi cùng đường dẫn, thử pha 25%, 50%, 70% trọng số mới. Chỉ thay khi val thường không giảm và val khó tăng so với bản gốc. Nên dùng `--ra` riêng cho mỗi lần thử. Đo CER và số biển đúng trên val bằng `do_ocr.py --model` trước khi chốt và đo test. Phép đo này chạy riêng OCR, chưa có lọc xe hoặc tổng hợp nhiều khung.
+
+Xuất ONNX kiểm tra xác suất so với PyTorch ở lô 1 và 3 biển trước khi lưu. Truyền tệp .onnx vào `--model-doc` để dùng CPU. Khi bỏ `--model`, `do_ocr.py` chỉ đo tốc độ với trọng số khởi tạo. Chưa có số đo độ chính xác toàn hệ thống trên video cổng thật cho phiên bản này.
+
+Hai lượt đo CPU với PyTorch 2.8, hai luồng, 294 ảnh test và trọng số khởi tạo cho kết quả trung bình 40,8 rồi 54,2 ms/biển với PyTorch, 35,8 rồi 77,8 ms/biển với ONNX Runtime. Máy dùng chung có tải thay đổi. Chưa thể kết luận ONNX nhanh hơn, mặc định vẫn dùng PyTorch.
