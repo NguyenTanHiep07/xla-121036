@@ -22,7 +22,7 @@ SO = "30A12345"
 ANH = np.zeros((200, 400, 3), np.uint8)
 
 
-def lap(xs, chu=SO, a=0.3, b=0.65, so=None):
+def lap(xs, chu=SO, a=0.3, b=0.65, so=None, giay=0.1):
     cong = Cong("x", a, b, "vao")
     it = iter(xs)
 
@@ -31,11 +31,11 @@ def lap(xs, chu=SO, a=0.3, b=0.65, so=None):
         xe = VatThe(3, 0.95, (x - 70, 20, x + 70, 180))
         return [xe], [dict(bien(x - 40, chu), xe=xe)] if chu else []
 
-    return [e for ds, _ in chay(may, cong, enumerate_anh(xs), so) for e in ds]
+    return [e for ds, _ in chay(may, cong, enumerate_anh(xs, giay), so) for e in ds]
 
 
-def enumerate_anh(xs):
-    return ((i / 10, ANH) for i in range(len(xs)))
+def enumerate_anh(xs, giay=0.1):
+    return ((i * giay, ANH) for i in range(len(xs)))
 
 
 DUONG = list(range(80, 321, 10))
@@ -52,6 +52,11 @@ def test_bytetrack_qua_cong(tmp_path):
     assert not lap(DUONG[:14] + DUONG[:14][::-1])
     assert not lap([100] * 30)
     assert not lap(DUONG, "")[0]["chac"]
+
+
+def test_may_cham_van_ghi():
+    (e,) = lap(DUONG, giay=1.6)
+    assert e["chac"] and e["bien"] == SO
 
 
 def test_hai_xe_doc_trung():
@@ -171,11 +176,8 @@ def test_hai_xe_song_song_va_mat_camera():
             t = i / 10
             a = None if ngat and i == 5 else ANH
             kq.extend(e for e, *_ in c.cap_nhat(t, a, *ds(t, a)))
-        if ngat:
-            assert not kq
-        else:
-            assert {e["bien"] for e in kq} == {SO, "30A12346"}
-            assert len({e["id"] for e in kq}) == 2
+        assert sorted(e["bien"] for e in kq) == [SO, "30A12346"]
+        assert all(e["chac"] for e in kq)
 
 
 def test_vao_trung_can_xem(tmp_path):

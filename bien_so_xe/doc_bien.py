@@ -27,6 +27,11 @@ def chuan_hoa(chu: str) -> str:
     return "".join(c for c in chu.upper() if c in KY_TU)
 
 
+def cho_excel(chu: str) -> str:
+    """Tách phần đầu với năm số cuối, vì Excel hiểu 30E00123 là số 30 nhân 10 mũ 123."""
+    return re.sub(r"^(\d\dE)(\d+)$", r"\1 \2", chu)
+
+
 def ma_hoa(chu: str) -> list[int]:
     ma = [KY_TU.index(c) for c in chuan_hoa(chu)]
     if not 0 < len(ma) <= SO_O:

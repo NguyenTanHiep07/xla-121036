@@ -19,7 +19,7 @@ import cv2
 import numpy as np
 import pandas as pd
 
-from doc_bien import chuan_hoa, khoang_cach
+from doc_bien import cho_excel, chuan_hoa, khoang_cach
 from du_lieu import ghi_anh
 
 THU_MUC = Path("ket_qua/so_xe")
@@ -129,9 +129,13 @@ class SoXe:
         if k < 1:
             anh = cv2.resize(anh, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
         ten = [f"anh/{luc[:10]}/{ma:07d}_{huong}{duoi}.jpg" for duoi in ("", "_bien")]
-        (self.thu_muc / ten[0]).parent.mkdir(parents=True, exist_ok=True)
-        for t, a in zip(ten, (anh, anh_bien)):
-            ghi_anh(self.thu_muc / t, a)
+        try:
+            (self.thu_muc / ten[0]).parent.mkdir(parents=True, exist_ok=True)
+            for t, a in zip(ten, (anh, anh_bien)):
+                ghi_anh(self.thu_muc / t, a)
+        except (OSError, cv2.error) as e:  # đầy ổ đĩa thì mất ảnh chứ cổng vẫn phải chạy tiếp
+            print(f"Không lưu được ảnh của dòng {ma}: {e}", flush=True)
+            return
         self._chay("UPDATE qua_cong SET anh = ?, anh_bien = ? WHERE ma = ?", (*ten, ma))
 
     def doc_lai(self, ma: int, bien: str, chac: bool, loai: str) -> None:
@@ -148,7 +152,7 @@ class SoXe:
     def bang(self) -> pd.DataFrame:
         with closing(self._mo()) as db:
             b = pd.read_sql_query(
-                "SELECT q.*, (d.ma IS NOT NULL AND q.chac=0) AS cho_duyet FROM qua_cong q "
+                "SELECT q.*, (d.ma IS NOT NULL AND q.chac=0) AS cho_duyet, COALESCE(d.ly_do, '') AS ly_do FROM qua_cong q "
                 "LEFT JOIN doi_chieu d ON d.ma=q.ma WHERE q.bo=0 ORDER BY q.luc,q.ma", db)
         return b.astype({"chac": bool, "sua_tay": bool}).drop(columns="bo")
 
@@ -159,6 +163,13 @@ class SoXe:
                 "SELECT t.huong, t.luc FROM qua_cong t JOIN qua_cong n ON n.ma = ? "
                 "WHERE t.bien = n.bien AND t.bo = 0 AND (t.luc, t.ma) < (n.luc, n.ma) ORDER BY t.luc DESC, t.ma DESC LIMIT 1",
                 (ma,),
+            ).fetchone()
+
+    def lan_cuoi(self, bien: str, tu: datetime) -> tuple[int, str] | None:
+        """(số dòng, hướng) của lần qua cổng gần nhất của biển số này kể từ lúc tu."""
+        with closing(self._mo()) as db:
+            return db.execute(
+                "SELECT ma, huong FROM qua_cong WHERE bien = ? AND bo = 0 AND luc >= ? ORDER BY luc DESC, ma DESC LIMIT 1", (bien, viet_gio(tu))
             ).fetchone()
 
     def sao_luu(self, tep: Path):
@@ -203,7 +214,8 @@ def ghep_luot(b: pd.DataFrame) -> pd.DataFrame:
                 d = trong_bai.pop(gan[0])
                 d["ghi_chu"] = f"lúc ra đọc là {r.bien}, nên xem lại ảnh"
         if d is None:
-            d = {"bien": r.bien, "loai": r.loai, "vao": "", "ghi_chu": "không thấy lúc vào", "ma_vao": 0}
+            giong = f", trong bãi có {gan[0]} gần giống" if (gan := [k for k in trong_bai if khoang_cach(k, r.bien) == 1]) else ""
+            d = {"bien": r.bien, "loai": r.loai, "vao": "", "ghi_chu": "không thấy lúc vào" + giong, "ma_vao": 0}
             luot.append(d)
         d |= {"ra": r.luc, "ma_ra": r.ma}
 
@@ -228,7 +240,11 @@ def main() -> None:
 
     so = SoXe(args.so)
     if args.sao_luu:
-        so.sao_luu(args.sao_luu)
+        try:
+            so.sao_luu(args.sao_luu)
+        except OSError as e:
+            raise SystemExit(f"Không sao lưu được, cần tên tệp mới trong thư mục đã có: {e}") from None
+        print(f"Đã sao lưu sổ vào {args.sao_luu}, thư mục ảnh thì chép riêng.")
     b = so.bang()
     luot = ghep_luot(b)
     trong = con_trong_bai(luot)
@@ -236,7 +252,7 @@ def main() -> None:
     if len(trong):
         print(trong[["bien", "loai", "vao"]].to_string(index=False))
     if args.xuat:
-        luot[COT_LUOT[:6]].to_csv(args.xuat, index=False, encoding="utf-8-sig")
+        luot[COT_LUOT[:6]].assign(bien=luot["bien"].map(cho_excel)).to_csv(args.xuat, index=False, encoding="utf-8-sig")
         print(f"Đã ghi {args.xuat}")
 
 

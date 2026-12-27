@@ -7,7 +7,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from doc_bien import chuan_hoa, dung_dang
+from doc_bien import cho_excel, chuan_hoa, dung_dang
 from so_xe import COT_LUOT, THU_MUC, SoXe, con_trong_bai, ghep_luot
 
 TEN_LOAI = {
@@ -28,6 +28,25 @@ def anh_cua(so: SoXe, d, cot: str = "anh") -> str | None:
     return str(tep) if getattr(d, cot) and tep.is_file() else None
 
 
+def o_sua(so: SoXe, d, cho: str) -> None:
+    """Ô sửa biển số của một dòng trong sổ."""
+    with st.form(f"{cho}_{d.ma}"):
+        st.write(f"{TEN_HUONG[d.huong]} lúc {d.luc}, {TEN_LOAI.get(d.loai, d.loai)}")
+        if d.ly_do and not d.chac:
+            st.caption(f"Lý do: {d.ly_do}")
+        chu = chuan_hoa(st.text_input("Biển số hoặc số vé", d.bien))
+        luu, bo = st.columns(2)
+        if luu.form_submit_button("Lưu", type="primary"):
+            if not chu:
+                st.error("Chưa gõ biển số.")
+            else:
+                so.sua(d.ma, chu)
+                st.rerun()
+        if bo.form_submit_button("Bỏ dòng này"):
+            so.bo(d.ma)
+            st.rerun()
+
+
 def xem_lai(so: SoXe, b: pd.DataFrame) -> None:
     can = b[~b["chac"]].iloc[::-1]
     st.subheader(f"Cần xem lại ({len(can)})")
@@ -38,19 +57,8 @@ def xem_lai(so: SoXe, b: pd.DataFrame) -> None:
             trai.image(anh_cua(so, d))
         if anh_cua(so, d, "anh_bien"):
             giua.image(anh_cua(so, d, "anh_bien"))
-        with phai.form(f"sua_{d.ma}"):
-            st.write(f"{TEN_HUONG[d.huong]} lúc {d.luc}, {TEN_LOAI[d.loai]}")
-            chu = chuan_hoa(st.text_input("Biển số hoặc số vé", d.bien))
-            luu, bo = st.columns(2)
-            if luu.form_submit_button("Lưu", type="primary"):
-                if not chu:
-                    st.error("Chưa gõ biển số.")
-                else:
-                    so.sua(d.ma, chu)
-                    st.rerun()
-            if bo.form_submit_button("Bỏ dòng này"):
-                so.bo(d.ma)
-                st.rerun()
+        with phai:
+            o_sua(so, d, "xem_lai")
     if len(can) > SO_XEM_LAI:
         st.caption(f"Còn {len(can) - SO_XEM_LAI} dòng cũ hơn, sẽ hiện dần khi xử lý xong các dòng trên.")
 
@@ -98,10 +106,12 @@ def trang_so() -> None:
         tim = chuan_hoa(st.text_input("Tìm biển số, gõ vài ký tự cũng được"))
         loc = luot[luot["bien"].str.contains(tim, regex=False)] if tim else luot
         chon = st.dataframe(dep(loc.iloc[::-1]), hide_index=True, on_select="rerun", selection_mode="single-row")
-        st.download_button("Tải bảng này (CSV)", dep(loc).to_csv(index=False).encode("utf-8-sig"), "luot_xe.csv", "text/csv")
+        st.download_button("Tải bảng này (CSV)", dep(loc.assign(bien=loc["bien"].map(cho_excel))).to_csv(index=False).encode("utf-8-sig"), "luot_xe.csv", "text/csv")
         if chon.selection.rows:
             d = loc.iloc[::-1].iloc[chon.selection.rows[0]]
             for cot_anh, ma, ten in zip(st.columns(2), (d["ma_vao"], d["ma_ra"]), ("Lúc vào", "Lúc ra")):
                 for dong in b[b["ma"] == ma].itertuples():
                     if anh_cua(so, dong):
                         cot_anh.image(anh_cua(so, dong), caption=ten)
+                    with cot_anh:
+                        o_sua(so, dong, "tra_cuu")

@@ -18,7 +18,7 @@ import pandas as pd
 from ultralytics import YOLO
 
 from chat_luong import cuu_anh, nap_diem
-from doc_bien import LE, chon_chu, dung_dang, nap_hai_buoc
+from doc_bien import LE, cho_excel, chon_chu, dung_dang, nap_hai_buoc
 from du_lieu import DUOI_ANH, doc_anh, ghi_anh
 
 # Mã lớp COCO của mô hình tìm xe có sẵn.
@@ -143,6 +143,9 @@ class NhanBien:
     nhanh = False
 
     def __init__(self, model_bien, model_xe="yolo26m.pt", imgsz: int = 640, device: str | None = None, model_doc=None, model_nen=None):
+        thieu = [str(m) for m in (model_bien, model_doc, model_nen) if m and not Path(m).exists()]
+        if thieu:
+            raise SystemExit(f"Không có tệp mô hình {', '.join(thieu)}.")
         self.bien = YOLO(model_bien)
         self.xe = YOLO(model_xe)
         if model_doc and Path(model_doc).suffix == ".onnx":
@@ -259,7 +262,7 @@ def ve(anh: np.ndarray, vat_the: list[VatThe], bien: list[dict]) -> np.ndarray:
     def khung(hop, mau, chu):
         x1, y1, x2, y2 = map(int, hop)
         cv2.rectangle(ra, (x1, y1), (x2, y2), mau, day)
-        cv2.putText(ra, chu, (x1, max(y1 - 5, int(20 * co))), cv2.FONT_HERSHEY_SIMPLEX, co, mau, day)
+        cv2.putText(ra, chu, (x1, max(y1 - 5, int(26 * co))), cv2.FONT_HERSHEY_SIMPLEX, co, mau, day)
 
     for v in vat_the:
         if v.lop in XE | XE_DAP and v.conf >= CONF_XE:
@@ -308,7 +311,8 @@ def main() -> None:
             loai = ten_loai(b["xe"], b) if b["xe"] else ""
             dong.append([p.name, bool(b["xe"]), b["chu"], b["chac"], loai, b["ly_do"], round(b["conf"], 3), x1, y1, x2, y2])
     cot = ["anh", "nhan", "chu", "chac", "loai_xe", "ly_do_loai", "conf", "x1", "y1", "x2", "y2"]
-    pd.DataFrame(dong, columns=cot).to_csv(args.ra / "bien.csv", index=False, encoding="utf-8-sig")  # để Excel hiện đúng chữ Đ
+    bang = pd.DataFrame(dong, columns=cot)
+    bang.assign(chu=bang["chu"].map(cho_excel)).to_csv(args.ra / "bien.csv", index=False, encoding="utf-8-sig")  # để Excel hiện đúng chữ Đ
     print(f"Đã ghi {args.ra}")
 
 

@@ -68,6 +68,12 @@ Phiên GPU dài tối đa 12 giờ. Nếu bị ngắt giữa chừng, thêm outp
 python /tmp/repo/bien_so_xe/train.py --tiep ket_qua/tim_bien/weights/last.pt
 ```
 
+### Train tiếp từ mô hình đang có
+
+`notebooks/train_tiep.ipynb` nạp mô hình cũ, train thêm trên toàn bộ ảnh đã gom, đo mới với cũ rồi chỉ giữ bản mới khi điểm val không kém. Notebook cần một bộ dữ liệu Kaggle **riêng tư** chứa `mo_hinh_bai_xe.zip` và các tệp `bien_so_train_them_*.zip`. Các tệp này có biển số thật nên không để trong repo. Ngoài ra phải gắn sẵn năm bộ ảnh công khai ghi ở đầu notebook, vì bản chạy nền trên Kaggle không tự tải thêm được.
+
+Chạy xong, tải `ba_mo_hinh.zip` ở tab **Output** và giải nén vào `bien_so_xe/`.
+
 ## Chạy trên máy
 
 ```bash
@@ -218,7 +224,7 @@ python nhan_bien_video.py xe.mp4 --model ket_qua/tim_bien/weights/best.pt --mode
 
 Mỗi biển được theo qua các khung hình, các lần đọc bỏ phiếu cho nhau. Biển nào đủ chắc thì in ra ngay. Trong `ket_qua/video/` có video đã vẽ khung và bảng `*_bien.csv`, mỗi lượt xe một dòng kèm giây xuất hiện. Cùng biển số mà cách nhau quá 30 giây thì tính là lượt khác, như xe vào rồi ra. Với tệp video, mặc định xử lý một trong ba khung, chỉnh bằng `--buoc`.
 
-Thay `xe.mp4` bằng `0` để dùng webcam, hoặc địa chỉ `rtsp://...` của camera cổng. Khi đó chương trình luôn lấy khung mới nhất nên không bị trễ dần, mất tín hiệu thì tự nối lại, chỉ ghi bảng chứ không ghi hình, bấm Ctrl+C để dừng. Phần này đã thử trên video dựng từ ảnh chụp, luồng RTSP giả lập và video camera ở bãi xe nước ngoài (biển nước ngoài thì tìm được nhưng luôn báo chưa chắc, vì mô hình đọc chỉ học biển Việt Nam). Chưa thử với camera thật nối trực tiếp.
+Thay `xe.mp4` bằng `0` để dùng webcam, hoặc địa chỉ `rtsp://...` của camera cổng. Khi đó chương trình luôn lấy khung mới nhất nên không bị trễ dần, mất tín hiệu thì tự nối lại, chỉ ghi bảng chứ không ghi hình, bấm Ctrl+C để dừng. Địa chỉ camera có mật khẩu thì nên đặt vào biến môi trường `CAMERA_URL` rồi gõ `ENV` thay cho địa chỉ, để mật khẩu không nằm lại trong lịch sử lệnh. Phần này đã thử trên video dựng từ ảnh chụp, luồng RTSP giả lập và video camera ở bãi xe nước ngoài (biển nước ngoài thì tìm được nhưng luôn báo chưa chắc, vì mô hình đọc chỉ học biển Việt Nam). Chưa thử với camera thật nối trực tiếp.
 
 Tìm xe là bước nặng nhất. Trên máy 4 nhân không có GPU, mỗi khung mất khoảng 0,4 giây, thêm `--model-xe yolo26s.pt` thì còn khoảng 0,2 giây.
 
@@ -232,10 +238,13 @@ python nhan_bien_video.py rtsp://... --huong ra --model ... --model-doc ... --mo
 ```
 
 - Hai cổng chạy trên cùng một máy không có GPU thì chia số nhân CPU cho mỗi bên, ví dụ máy 4 nhân thì thêm `--luong 2`. Thử trên máy 4 nhân: có `--luong 2` mỗi khung mất 0,48 giây, không có thì hơn 1 giây.
-- Xe đọc chắc thì ghi vào `ket_qua/so_xe/so_xe.db` ngay, kèm ảnh toàn cảnh và ảnh biển. Xe đọc chưa chắc thì đợi xe đi khỏi rồi ghi, đánh dấu cần xem lại.
+- Xe đọc chắc thì ghi vào `ket_qua/so_xe/so_xe.db` ngay, kèm ảnh toàn cảnh và ảnh biển. Xe đọc chưa chắc thì đợi xe đi khỏi, hoặc dừng ở cổng quá 10 giây, rồi ghi và đánh dấu cần xem lại. Sau đó đọc rõ hơn thì sửa lại chính dòng đó.
+- Xe dừng ở cổng bị người hay xe khác che, lúc hiện lại vẫn đúng chỗ cũ trong vòng 10 phút thì vẫn là một lượt. Đang chạy mà mất dấu thì chờ 30 giây.
+- Tắt chương trình rồi mở lại thì xe đang đứng sẵn trong khung hình không bị ghi thêm lần nữa, nếu sổ đã có trong vòng một ngày.
+- Chương trình này không biết xe đi tới hay lùi ra. Xe vào tới cổng rồi quay ra thì vẫn có một dòng, người trực bấm bỏ. Cần phân biệt chiều thì dùng `cong.py`.
 - Lượt vào và lượt ra ghép theo biển số. Nếu một trong hai lần đọc chưa chắc thì cho lệch một ký tự, miễn là chỉ có một xe như vậy trong bãi, và có ghi chú để người trực xem lại.
 - Camera nhìn thấy cả xe đang đậu thì thêm `--vung 0.2,0.3,0.9,1` (trái, trên, phải, dưới, tính theo tỉ lệ khung hình) để chỉ ghi xe trong vùng cổng.
-- `python so_xe.py` in xe đang trong bãi, `--xuat luot_xe.csv` xuất ra tệp mở được bằng Excel.
+- `python so_xe.py` in xe đang trong bãi, `--xuat luot_xe.csv` xuất ra tệp mở được bằng Excel. Biển sê-ri E được tách ra như `30E 00123`, vì Excel hiểu `30E00123` là một con số.
 - `--giu-ngay 30` xóa ảnh cũ hơn 30 ngày, các dòng trong sổ vẫn còn.
 
 ### Xe đạp, xe điện
@@ -252,13 +261,13 @@ Mô hình tìm xe không phân biệt được xe đạp điện với xe đạp
 
 ```bash
 pip install streamlit
-streamlit run app.py --server.address localhost
+streamlit run app.py
 ```
 
 - **Thử trên ảnh**: chọn một hoặc nhiều ảnh, trang vẽ khung xe, khung biển và ghi chữ đọc được. Cần có sẵn ba tệp mô hình trong `ket_qua/`, hoặc sửa đường dẫn ở cột bên trái.
-- **Sổ xe vào ra**: xe đang trong bãi, các lượt cần xem lại (sửa biển, gõ số vé hoặc bỏ dòng ghi nhầm), tìm lượt cũ kèm ảnh, tải bảng CSV, ghi tay khi camera bỏ sót.
+- **Sổ xe vào ra**: xe đang trong bãi, các lượt cần xem lại (sửa biển, gõ số vé hoặc bỏ dòng ghi nhầm), tìm lượt cũ kèm ảnh và sửa ngay ở đó, tải bảng CSV, ghi tay khi camera bỏ sót.
 
-Trang này không có đăng nhập, nên chỉ mở trên máy của người trực như lệnh trên.
+Trang này không có đăng nhập, nên chỉ mở trên máy của người trực. Chạy từ thư mục `bien_so_xe` thì `.streamlit/config.toml` đã giới hạn sẵn, máy khác trong mạng không vào được.
 
 ## Đọc kết quả
 
@@ -285,7 +294,10 @@ python danh_gia_cong.py nhan.csv ket_qua/cong/cong_vao.csv --sai-so 1
 ```
 
 - Trục y tính từ trên xuống, trục x từ trái qua. Hai số là vị trí A và B theo tỉ lệ toàn ảnh. Chọn sao cho thấy tâm xe từ trước A đến sau B, kể cả khi đặt `--vung`. Đổi thứ tự hai số để đảo chiều chuyển động. `--huong` là nhãn của làn. Mỗi tiến trình xử lý một làn.
-- Tâm xe phải đi từ phía A sang phía B. Quay lại A trước khi qua B sẽ bắt đầu lại. Nếu nhảy qua cả hai vạch giữa hai khung thì cần người kiểm tra. Khi mất tín hiệu hoặc gián đoạn quá một giây, chương trình bỏ trạng thái cũ để tránh nối nhầm. Mất ID giữa hai vạch có thể làm sót lượt. Xe không đọc được biển vẫn có dòng chờ duyệt khi qua B.
+- Tâm xe phải đi từ phía A sang phía B. Lùi về trước A thì bắt đầu lại. Xe đứng ngay vạch B, hộp rung qua rung lại, cũng chỉ tính một lần.
+- Xe dừng giữa hai vạch bị che, hoặc camera mất hình rồi có lại, thì dò lại theo biển số và chỗ đứng để nối tiếp. ByteTrack nối theo hộp xe nên hay đứt khi xe chạy nhanh hay máy chậm, cũng dùng cách này.
+- Chỗ nào không chắc thì vẫn ghi một dòng chờ duyệt chứ không bỏ qua: xe mất dấu quá 30 giây ở giữa hai vạch, xe hiện ra ở giữa mà không thấy lúc qua A, xe nhảy qua cả hai vạch giữa hai khung, xe không đọc được biển.
+- Máy nên xử lý được ít nhất 2 khung mỗi giây. Chậm hơn mà xe chạy nhanh thì vẫn có thể sót.
 - ByteTrack dùng hộp xe của mô hình có sẵn. Mỗi ID gom phiếu từ biển gắn với chính hộp đó. Nhiều biển cùng xe hoặc các lần đọc chắc mâu thuẫn sẽ chuyển sang xem lại. Cả hai chế độ video đều cần ít nhất hai lần đọc rõ cùng chuỗi để xác nhận. Chế độ cũ đã sửa lỗi gộp hai vết trùng thời gian.
 - Video chỉ ghi CSV. Tạo nhãn `giay,huong,bien` theo thời điểm tâm xe qua B, ví dụ `3.12,vao,30A12345`. Ghép một đối một theo hướng và thời gian, ưu tiên nhiều cặp rồi đến chênh lệch nhỏ nhất. Với xe đồng thời, nên tách riêng từng làn. Tỉ lệ tự động đúng tính trên mọi lượt nhãn, kể cả xe thiếu biển. Lượt thừa được tự xác nhận tính là lỗi. CSV `*_ms.csv` đo từ lúc nhận ảnh đã giải mã đến sau tracking, gồm cả lần đầu, chưa tính giải mã và ghi CSV.
 - Chạy lại với `--nhanh` và `--ra ket_qua/nhanh` để so sánh. Bỏ dò xe đa tỉ lệ khi đã thấy xe rõ có thể làm mất xe khác. Chỉ bật sau khi kiểm tra số lượt sót.
@@ -297,6 +309,18 @@ Thay tên video bằng `0` hoặc `ENV` để dùng webcam hoặc biến môi tr
 Lúc ra, so loại xe và phân bố màu vùng giữa xe với lần vào cùng biển. Khoảng cách Bhattacharyya trên 0,55, thiếu đối chứng hoặc lượt vào lặp lại đều cần kiểm tra. Ngưỡng này chỉ để thử, khác góc máy, quần áo người lái hay ánh sáng đều có thể gây báo nhầm. Xe giống màu vẫn có thể là hai xe khác nhau. Không dùng kết quả để tự mở barie. Lượt chờ duyệt của `cong.py` không đóng phiên gửi xe cho tới khi được xác nhận.
 
 Bảng `doi_chieu` giữ lý do và độ lệch, `nhat_ky` lưu thay đổi biển, trạng thái xác nhận và bỏ lượt theo giờ UTC. Chưa có danh tính người sửa. Sao lưu bằng `python so_xe.py --sao-luu ban_sao.db` với tên tệp mới. Sao chép riêng thư mục ảnh. Không mở Streamlit ra mạng ngoài.
+
+### Thử các tình huống ở cổng
+
+`tests/test_luong.py` dựng 37 tình huống (dừng lâu, bị che, lùi ra, nối đuôi, mất hình, máy chậm, xe không biển...) rồi đếm số dòng trong sổ. Ngoài ra đã thử 1200 lượt xe ngẫu nhiên, có khung bị mất, biển bị che và đọc nhầm, 0,1 đến 0,8 giây một khung. Đây là đường đi dựng bằng số, chưa phải camera thật.
+
+| | Trước | Sau |
+|---|---:|---:|
+| `nhan_bien_video.py`: số dòng cho 1200 lượt | 2355 | 1187 |
+| `cong.py`: số dòng cho 1200 lượt | 413 | 1163 |
+| Dòng báo chắc mà sai biển | 0 | 0 |
+
+Phần còn thiếu gần như chỉ ở mức 0,8 giây một khung.
 
 ## Thí nghiệm OCR
 

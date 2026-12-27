@@ -4,11 +4,13 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import nhan_bien_video
+import so_xe
 from nhan_bien import VatThe
 from nhan_bien_video import GIAY_GOP, GhiSo, TheoDoi, VetBien, ghi_duoc, xe_qua_cong
 from so_xe import SoXe, con_trong_bai, ghep_luot
@@ -132,7 +134,7 @@ def test_chi_kip_thay_mot_khung_thi_ghi_la_chua_chac(so):
 
 
 def test_quay_lai_sau_mot_luc_la_luot_moi(so):
-    khung = [(t, [bien("59X123456")]) for t in (0, 0.5, GIAY_GOP + 5, GIAY_GOP + 5.5)]
+    khung = [(t, [bien("59X123456", x=x)]) for t, x in ((0, 100), (0.5, 300), (GIAY_GOP + 5, 100), (GIAY_GOP + 5.5, 300))]
     assert len(chay(so, khung)) == 2
 
 
@@ -227,3 +229,26 @@ def test_chi_ghi_xe_trong_vung(so, monkeypatch, capsys):
 def test_vung_sai(chu):
     with pytest.raises(argparse.ArgumentTypeError):
         nhan_bien_video.doc_vung(chu)
+
+
+def test_xuat_excel_khong_bien_bien_so_thanh_so_mu(so, tmp_path, monkeypatch):
+    for bien in ("30E00123", "59X112345"):
+        so.them("vao", bien, True, "o to", LUC)
+    monkeypatch.setattr("sys.argv", ["so_xe.py", "--so", str(so.thu_muc), "--xuat", str(tmp_path / "x.csv")])
+    so_xe.main()
+    assert list(pd.read_csv(tmp_path / "x.csv")["bien"]) == ["30E 00123", "59X112345"]
+
+
+def test_bang_co_ly_do_can_xem_lai(so):
+    so.them("vao", "51F11111", False, "o to", LUC)
+    so.ghi_cong("ra", "51F22222", True, "o to", np.ones(16, np.float32) / 16, LUC)
+    assert list(so.bang()["ly_do"]) == ["", "thiếu lượt vào"]
+
+
+def test_sao_luu_khong_ghi_de(so, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("sys.argv", ["so_xe.py", "--so", str(so.thu_muc), "--sao-luu", str(tmp_path / "ban_sao.db")])
+    so_xe.main()
+    truoc = (tmp_path / "ban_sao.db").read_bytes()
+    with pytest.raises(SystemExit, match="Không sao lưu được"):
+        so_xe.main()
+    assert (tmp_path / "ban_sao.db").read_bytes() == truoc
