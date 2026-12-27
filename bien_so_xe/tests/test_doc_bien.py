@@ -110,6 +110,19 @@ def test_bien_doi_ra_co_chuan():
             assert td.bien_doi(np.full(co, 128, np.uint8), rng).shape == (db.CAO, db.RONG)
 
 
+def test_nap_mo_hinh_cu(tmp_path):
+    """Tệp của bản chưa có phần thêm vẫn nạp được và đọc y như trước, tệp của mô hình khác thì báo lỗi."""
+    model = db.DocBien().eval()
+    cu = {k: v for k, v in model.state_dict().items() if not k.startswith(("them.", "tron_them."))}
+    torch.save(cu, tmp_path / "cu.pt")
+    x = torch.randn(2, 1, db.CAO, db.RONG)
+    with torch.no_grad():
+        assert torch.allclose(db.nap(tmp_path / "cu.pt", "cpu")(x), model(x), atol=1e-5)
+    torch.save({k: v for k, v in cu.items() if k != "vi_tri"}, tmp_path / "la.pt")
+    with pytest.raises(ValueError):
+        db.nap(tmp_path / "la.pt", "cpu")
+
+
 def test_nhoe_giu_co_va_do_sang():
     rng = np.random.default_rng(0)
     anh = np.zeros((40, 160), np.uint8)

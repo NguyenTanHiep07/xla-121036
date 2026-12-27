@@ -345,7 +345,7 @@ def main() -> None:
                      drop_last=True, persistent_workers=args.workers > 0)
 
     model = (nap(args.tu, args.device) if args.tu else DocBien()).to(args.device)
-    model.tron.self_attn.dropout = 0  # bỏ ngẫu nhiên trên bảng attention 240x240 tốn quá nửa thời gian train bằng CPU
+    model.tron.self_attn.dropout = model.tron_them.self_attn.dropout = 0  # bỏ ngẫu nhiên trên bảng attention 240x240 tốn quá nửa thời gian train bằng CPU
     lr = 1e-3 if args.tu else 2e-3
     toi_uu = torch.optim.AdamW(model.parameters(), lr, weight_decay=0.01)
     lich = torch.optim.lr_scheduler.OneCycleLR(toi_uu, lr, total_steps=args.epochs * len(tai), pct_start=0.15)
