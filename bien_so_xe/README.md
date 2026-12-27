@@ -105,7 +105,7 @@ Có thể đưa vào một ảnh hoặc cả thư mục. Ảnh vẽ khung và `b
 3. Biển phải nằm trong khung một chiếc xe. Nếu nó nằm trên bàn, ghế đứng trước xe thì bị loại.
 4. Mô hình nhìn nền xem một ô vuông quanh biển, rộng gấp 4 lần biển. Chính cái biển được tô xám nên mô hình chỉ dựa vào thứ xung quanh. Nếu xung quanh không giống xe thì loại. Khung xe ở bước 1 mà yếu (0,05 đến 0,15) thì chỉ nhận khi bước này rất chắc (từ 0,9).
 
-Mô hình nhìn nền là YOLO26n phân loại, train bằng `train_nen.py` trên khoảng 25 nghìn ô ảnh: quanh biển thật và thân xe trong COCO train2017, đối lại là bàn ghế, người, đồ vật, và ghế ghép chắn trước xe. Lúc dùng thì nhìn ba lần (để nguyên, lật ngang, cắt sát hơn) rồi lấy trung bình. Bản đầu hay loại nhầm biển xe máy, xe điện chụp từ bên hông và xe chụp sát, nên train tiếp 5 epoch với khoảng 6400 ô cắt từ các ảnh train thêm ở trên.
+Mô hình nhìn nền là YOLO26n phân loại, train bằng `train_nen.py` trên khoảng 31 nghìn ô ảnh: quanh biển thật và thân xe trong COCO train2017, đối lại là bàn ghế, người, đồ vật, và ghế ghép chắn trước xe. Lúc dùng thì nhìn ba lần (để nguyên, lật ngang, cắt sát hơn) rồi lấy trung bình. Bản đầu hay loại nhầm biển xe máy, xe điện chụp từ bên hông và xe chụp sát, nên train tiếp 5 epoch với khoảng 6400 ô cắt từ các ảnh train thêm ở trên.
 
 Để đo, `tao_anh_ngoai_xe.py` ghép biển cắt từ ảnh thật lên bàn ghế trong ảnh COCO, rồi `danh_gia_xe.py` đếm số biển được nhận:
 
