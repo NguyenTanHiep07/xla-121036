@@ -180,9 +180,14 @@ def chon_may(device: str | None) -> str:
     return f"cuda:{device}" if device.isdigit() else device
 
 
+def ten_mo(tep: Path | str) -> Path:
+    """doc_bien.pt thì mô hình cho ảnh nhòe, lóa là doc_bien_mo.pt nằm cùng chỗ."""
+    return Path(tep).with_name(Path(tep).stem + "_mo.pt")
+
+
 def nap_hai_buoc(tep: Path | str, device: str | None = None) -> DocBien | DocHaiBuoc:
-    """Cạnh doc_bien.pt có doc_bien_mo.pt (mô hình cho ảnh nhòe, lóa) thì dùng cả hai."""
-    mo = Path(tep).with_name(Path(tep).stem + "_mo.pt")
+    """Có mô hình cho ảnh nhòe, lóa thì dùng cả hai, không thì chỉ dùng mô hình thường."""
+    mo = ten_mo(tep)
     return DocHaiBuoc(nap(tep, device), nap(mo, device)) if mo.is_file() else nap(tep, device)
 
 

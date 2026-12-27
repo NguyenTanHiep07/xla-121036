@@ -14,6 +14,7 @@ import pandas as pd
 import streamlit as st
 from PIL import Image, ImageOps
 
+from doc_bien import ten_mo
 from nhan_bien import NhanBien, cat, ten_loai, ve
 from trang_so import TEN_LOAI, trang_so
 
@@ -74,7 +75,7 @@ def trang_anh() -> None:
     cac_tep = st.file_uploader("Ảnh có xe, chọn được nhiều ảnh", type=["jpg", "jpeg", "png", "webp"], accept_multiple_files=True)
     if not cac_tep:
         return
-    may, khoa = nap_may(*tep_model, tuple(Path(m).stat().st_mtime for m in tep_model))
+    may, khoa = nap_may(*tep_model, tuple(p.stat().st_mtime for p in (*map(Path, tep_model), ten_mo(model_doc)) if p.is_file()))
     bang = [d for tep in cac_tep for d in mot_anh(tep, may, khoa)]
     if len(cac_tep) > 1 and bang:
         st.subheader("Tất cả các biển")
