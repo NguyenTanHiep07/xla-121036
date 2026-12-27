@@ -10,6 +10,7 @@ Xe qua cổng được ghi vào sổ (so_xe.py), bấm Ctrl+C để dừng.
 from __future__ import annotations
 
 import argparse
+import os
 import threading
 import time
 from collections import Counter
@@ -22,7 +23,7 @@ import numpy as np
 import pandas as pd
 from ultralytics.utils import torch_utils
 
-from doc_bien import dung_dang, giai_ma, khoang_cach
+from doc_bien import cho_excel, dung_dang, giai_ma, khoang_cach
 from nhan_bien import cau_hinh, tuy_chon, CONF_CHU, XE, XE_DAP, NhanBien, VatThe, cat, chua_tam, dien_tich, ten_loai, ve
 from so_xe import HUONG, THU_MUC, SoXe
 
@@ -427,7 +428,7 @@ def chay_tep(may: NhanBien, tep: Path, buoc: int, ra: Path) -> None:
         raise SystemExit(f"{tep} không có khung hình nào")
     ghi.release()
     bang = theo_doi.ket_qua()
-    bang.to_csv(ra / f"{tep.stem}_bien.csv", index=False, encoding="utf-8-sig")
+    bang.assign(chu=bang["chu"].map(cho_excel)).to_csv(ra / f"{tep.stem}_bien.csv", index=False, encoding="utf-8-sig")
     print(bang.to_string(index=False) if len(bang) else "Không có biển số nào gắn trên xe.")
     print(f"Đã ghi {ra}")
 
@@ -481,7 +482,7 @@ def chay_camera(may: NhanBien, nguon: int | str, huong: str, so: SoXe, giu_ngay:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("video", help="tệp video, số thứ tự webcam hoặc địa chỉ rtsp://, http:// của camera")
+    ap.add_argument("video", help="tệp video, số thứ tự webcam, địa chỉ rtsp://, http:// của camera, hoặc ENV để lấy địa chỉ từ biến CAMERA_URL")
     ap.add_argument("--model", type=Path, required=True, help="mô hình tìm biển đã train")
     ap.add_argument("--model-doc", type=Path, required=True, help="mô hình đọc chữ đã train")
     ap.add_argument("--model-nen", type=Path)
@@ -501,14 +502,18 @@ def main() -> None:
     if args.buoc < 1 or args.giu_ngay < 0 or (args.luong is not None and args.luong < 1):
         raise SystemExit("--buoc và --luong phải từ 1 trở lên, --giu-ngay không được âm.")
 
+    nguon = os.environ.get("CAMERA_URL", "") if args.video == "ENV" else args.video
+    if not Path(nguon).is_file() and not (nguon.isdigit() or nguon.startswith(("rtsp://", "http://", "https://"))):
+        raise SystemExit("Không thấy tệp video hoặc địa chỉ camera hợp lệ.")
+
     if args.luong:
         torch_utils.NUM_THREADS = args.luong  # Ultralytics tự đặt lại số luồng của torch theo biến này
     may = NhanBien(args.model, args.model_xe, args.imgsz, args.device, args.model_doc, args.model_nen)
     cau_hinh(may, args)
-    if Path(args.video).is_file():
-        chay_tep(may, Path(args.video), args.buoc, args.ra)
+    if Path(nguon).is_file():
+        chay_tep(may, Path(nguon), args.buoc, args.ra)
     else:
-        chay_camera(may, int(args.video) if args.video.isdigit() else args.video, args.huong, SoXe(args.so), args.giu_ngay, args.vung)
+        chay_camera(may, int(nguon) if nguon.isdigit() else nguon, args.huong, SoXe(args.so), args.giu_ngay, args.vung)
 
 
 if __name__ == "__main__":

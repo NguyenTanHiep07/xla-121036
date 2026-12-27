@@ -1,0 +1,7 @@
+[server]
+# Trang không có đăng nhập mà có ảnh và biển số thật, nên chỉ mở trên chính máy này.
+address = "localhost"
+maxUploadSize = 50
+
+[browser]
+gatherUsageStats = false

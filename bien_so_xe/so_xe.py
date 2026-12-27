@@ -19,7 +19,7 @@ import cv2
 import numpy as np
 import pandas as pd
 
-from doc_bien import chuan_hoa, khoang_cach
+from doc_bien import cho_excel, chuan_hoa, khoang_cach
 from du_lieu import ghi_anh
 
 THU_MUC = Path("ket_qua/so_xe")
@@ -152,7 +152,7 @@ class SoXe:
     def bang(self) -> pd.DataFrame:
         with closing(self._mo()) as db:
             b = pd.read_sql_query(
-                "SELECT q.*, (d.ma IS NOT NULL AND q.chac=0) AS cho_duyet FROM qua_cong q "
+                "SELECT q.*, (d.ma IS NOT NULL AND q.chac=0) AS cho_duyet, COALESCE(d.ly_do, '') AS ly_do FROM qua_cong q "
                 "LEFT JOIN doi_chieu d ON d.ma=q.ma WHERE q.bo=0 ORDER BY q.luc,q.ma", db)
         return b.astype({"chac": bool, "sua_tay": bool}).drop(columns="bo")
 
@@ -240,7 +240,11 @@ def main() -> None:
 
     so = SoXe(args.so)
     if args.sao_luu:
-        so.sao_luu(args.sao_luu)
+        try:
+            so.sao_luu(args.sao_luu)
+        except OSError as e:
+            raise SystemExit(f"Không sao lưu được, cần tên tệp mới trong thư mục đã có: {e}") from None
+        print(f"Đã sao lưu sổ vào {args.sao_luu}, thư mục ảnh thì chép riêng.")
     b = so.bang()
     luot = ghep_luot(b)
     trong = con_trong_bai(luot)
@@ -248,7 +252,7 @@ def main() -> None:
     if len(trong):
         print(trong[["bien", "loai", "vao"]].to_string(index=False))
     if args.xuat:
-        luot[COT_LUOT[:6]].to_csv(args.xuat, index=False, encoding="utf-8-sig")
+        luot[COT_LUOT[:6]].assign(bien=luot["bien"].map(cho_excel)).to_csv(args.xuat, index=False, encoding="utf-8-sig")
         print(f"Đã ghi {args.xuat}")
 
 

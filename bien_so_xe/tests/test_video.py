@@ -155,3 +155,17 @@ def test_xe_dau_bi_che_lau_van_la_mot_luot():
     for t in (0, 0.1, GIAY_GOP + 30, GIAY_GOP + 30.1):
         td.cap_nhat([bien(100, "30A12345")], t)
     assert list(td.ket_qua()["so_lan"]) == [4]
+
+
+@pytest.mark.parametrize("nguon", ["khong_co.mp4", "ENV"])
+def test_go_sai_nguon_thi_bao_ngay(monkeypatch, nguon):
+    monkeypatch.delenv("CAMERA_URL", raising=False)
+    monkeypatch.setattr("sys.argv", ["nhan_bien_video.py", nguon, "--model", "a.pt", "--model-doc", "b.pt"])
+    with pytest.raises(SystemExit, match="Không thấy tệp video"):
+        nhan_bien_video.main()
+
+
+def test_thieu_mo_hinh_thi_noi_ro_tep_nao(monkeypatch):
+    monkeypatch.setattr("sys.argv", ["nhan_bien_video.py", "0", "--model", "a.pt", "--model-doc", "b.pt"])
+    with pytest.raises(SystemExit, match="a.pt, b.pt"):
+        nhan_bien_video.main()

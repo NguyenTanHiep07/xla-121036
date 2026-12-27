@@ -59,7 +59,9 @@ def doc_coco(kho: Path, phan: str = "val2017") -> tuple[dict, dict]:
     if not tep.exists():
         nen = tai(f"{COCO}/annotations/annotations_trainval2017.zip", kho / "annotations.zip")
         with zipfile.ZipFile(nen) as z:
-            tep.write_bytes(z.read(f"annotations/instances_{phan}.json"))
+            tam = tep.with_suffix(".tam")  # bị ngắt giữa chừng thì lần sau không đọc nhầm tệp dở
+            tam.write_bytes(z.read(f"annotations/instances_{phan}.json"))
+            tam.replace(tep)
     d = json.loads(tep.read_text())
     ten = {c["id"]: c["name"] for c in d["categories"]}
     anh = {i["id"]: i for i in d["images"]}

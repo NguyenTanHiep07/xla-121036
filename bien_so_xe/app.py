@@ -1,6 +1,6 @@
 """Trang web gồm hai phần: thử nhận diện trên ảnh, và xem sổ xe vào ra của bãi.
 
-Chạy: streamlit run app.py --server.address localhost
+Chạy: streamlit run app.py
 """
 
 from __future__ import annotations
