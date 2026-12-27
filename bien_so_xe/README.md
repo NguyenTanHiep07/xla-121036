@@ -170,6 +170,39 @@ Nhãn của bộ ảnh cũng có chỗ sai: xem 62 biển VNLP bị tính là sa
 
 Train tiếp một lượt nữa trên cùng dữ liệu thì gần như không hơn. Muốn tốt hơn nữa thì cần ảnh từ chính camera của bãi.
 
+### Biển nhòe, lóa, mờ
+
+Mô hình ở trên đọc ảnh rõ tốt nhưng gặp ảnh nhòe thì kém. Train thêm một lượt với ảnh làm nhòe, mất nét, chói và nhiễu nặng thì ảnh xấu đọc tốt lên nhiều, nhưng ảnh rõ lại bắt đầu nhầm M với N, D với U. Vì vậy dùng hai mô hình: `doc_bien.pt` đọc trước, biển nào có ký tự dưới 0,4 thì `doc_bien_mo.pt` đọc lại. Mô hình thứ hai nới ra từ mô hình thứ nhất, khoảng 1,5 triệu tham số. Để hai tệp cạnh nhau là chương trình tự dùng cả hai, thiếu tệp thứ hai thì chạy như cũ.
+
+```bash
+python train_doc.py --vnlp --them ket_qua/nhan_them/nhan.csv --tu ket_qua/doc_bien/doc_bien.pt --anh-xau --epochs 40
+```
+
+Bản đang dùng train trên CPU thành hai lượt (24 rồi 20 epoch), lượt đầu còn dùng mô hình nhỏ. Gộp thành một lệnh như trên thì chưa chạy thử hết.
+
+Để đo, mình lấy 597 biển ở tập test, làm xấu mỗi biển theo 12 kiểu bằng mã khác với mã dùng lúc train:
+
+| | Một mô hình | Hai mô hình |
+|---|---|---|
+| Ảnh gốc, cả tập test (3934 biển) | 3870 | 3869 |
+| Nhòe nặng do xe chạy | 24,8% | 51,3% |
+| Mất nét nặng | 22,4% | 41,4% |
+| Biển nhỏ, chữ cao 6 đến 7 điểm ảnh | 38,9% | 40,7% |
+| Lóa đèn nặng | 37,5% | 37,7% |
+| Trung bình 12 kiểu | 54,4% | 59,9% |
+
+Ngưỡng 0,4 chọn sao cho ảnh rõ không kém đi, có nhìn cả tập test, nên dòng đầu hơi lạc quan. Lóa đèn không khá lên vì đa số là vài số bị xóa trắng hẳn, một ảnh thì không cách nào biết. Những biển này bị báo chưa chắc.
+
+Khi có nhiều khung hình của cùng một xe thì cộng điểm từng ký tự qua các khung, khung nào đọc rõ thì tính nhiều hơn, nên khung này mất số đầu, khung kia mất số cuối vẫn ghép lại được. Thử trên 598 chuỗi, mỗi chuỗi 5 ảnh xấu của một biển:
+
+| | Đúng | Báo chắc | Báo chắc mà sai |
+|---|---|---|---|
+| Bỏ phiếu cả chuỗi, một mô hình | 75,4% | 381 | 7 |
+| Ghép từng ký tự, một mô hình | 81,9% | 380 | 6 |
+| Ghép từng ký tự, hai mô hình | 86,5% | 396 | 8 |
+
+Ảnh xấu ở đây đều dựng từ ảnh thật bằng phần mềm. Chưa có video thật bị nhòe, lóa để đo.
+
 Chạy cả chương trình trên ảnh chứa 190 biển bãi xe nói trên:
 
 | | Bản đầu | Thêm ảnh bãi xe | Bản cuối |

@@ -18,7 +18,7 @@ import pandas as pd
 from ultralytics import YOLO
 
 from chat_luong import cuu_anh, nap_diem
-from doc_bien import LE, chon_chu, dung_dang, nap
+from doc_bien import LE, chon_chu, dung_dang, nap_hai_buoc
 from du_lieu import DUOI_ANH, doc_anh, ghi_anh
 
 # Mã lớp COCO của mô hình tìm xe có sẵn.
@@ -149,7 +149,7 @@ class NhanBien:
             from doc_onnx import DocOnnx
             self.doc = DocOnnx(model_doc)
         else:
-            self.doc = nap(model_doc, device) if model_doc else None
+            self.doc = nap_hai_buoc(model_doc, device) if model_doc else None
         self.nen = YOLO(model_nen) if model_nen else None
         self.imgsz, self.device = imgsz, device
 
