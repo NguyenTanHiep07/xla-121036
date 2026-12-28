@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PlateScan · Nhận diện biển số</title>
+<link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script>
+</head>
+<body>
+<header><div class="bar">
+<a class="brand" href="#doc"><svg viewBox="0 0 40 40" fill="none" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#008675"/><path d="M8 15v-4q0-2 2-2h5m10 0h5q2 0 2 2v4M8 25v4q0 2 2 2h5m10 0h5q2 0 2-2v-4" stroke="white" stroke-width="2.3" stroke-linecap="round"/><rect x="10" y="15" width="20" height="10" rx="2" fill="#fff"/><path d="M14 18v4m4-4v4m4-4v4m4-4v4" stroke="#008675" stroke-width="2"/></svg>Plate<span>Scan</span></a>
+<nav><a href="#doc" data-page="doc"><i data-i="scan"></i>Nhận diện</a><a href="#so" data-page="so"><i data-i="book"></i>Sổ xe vào ra</a><a href="#cho" data-page="cho"><i data-i="check"></i>Cần duyệt<b id="badge" hidden></b></a></nav>
+<div class="status"><span id="connect">Đang kết nối</span><button class="icon" data-i="help" title="Hướng dẫn" aria-label="Hướng dẫn" id="help"></button></div>
+</div></header>
+<main>
+<section id="doc">
+<div class="top"><div><h1>Nhận diện biển số</h1><p>Nhận diện loại xe và đọc biển số gắn trên xe.</p></div>
+<div class="line">
+<label class="model"><select id="layout" aria-label="Bố cục ảnh"><option value="1">Ảnh đơn</option><option value="6">Ảnh ghép 6 × 6</option></select><i data-i="down"></i></label>
+<label class="model"><i data-i="chip"></i><span>Mô hình</span><select id="model" aria-label="Mô hình OCR"></select><i data-i="down"></i></label></div></div>
+<input type="file" hidden id="files" multiple accept="image/jpeg,image/png,image/webp">
+<div id="drop">
+<img class="art" src="/xe.svg" alt="">
+<h2>Kéo thả ảnh vào đây</h2>
+<p>JPG, PNG hoặc WebP · Tối đa 50 MB mỗi ảnh</p>
+<button class="primary" id="pick"><i data-i="upload"></i>Chọn ảnh</button>
+</div>
+<div id="results" hidden>
+<div class="toolbar"><strong id="progress" role="status"></strong><button id="download"><i data-i="save"></i>Xuất CSV</button><button class="primary" id="again"><i data-i="plus"></i>Ảnh mới</button><button id="clear" aria-label="Xóa kết quả" title="Xóa kết quả" data-i="x"></button></div>
+<p class="explain">Các điểm % thể hiện độ tin cậy của từng bước. Muốn biết tỉ lệ đúng cả biển, cần đối chiếu với nhãn thật.</p>
+<div id="list"></div>
+</div>
+<div id="samples" hidden>
+<div class="row"><h3>Thử với ảnh mẫu</h3><small>Chọn một ảnh để nhận diện</small></div>
+<div id="gallery"></div></div>
+<div class="privacy"><i data-i="lock"></i>Ảnh được xử lý trên máy này và không tự động ghi vào sổ xe.</div>
+</section>
+<section id="book" hidden>
+<div class="top"><div><h1 id="title"></h1><p id="note"></p></div><button id="add" class="primary"><i data-i="plus"></i>Ghi lượt xe</button></div>
+<div id="stats"></div>
+<div class="panel">
+<div class="toolbar"><div id="tabs"><button data-group="trong">Trong bãi</button><button data-group="tatca">Tất cả lượt</button></div>
+<label class="search"><i data-i="search"></i><input id="query" type="search" placeholder="Tìm biển số, số vé" aria-label="Tìm biển số, số vé"></label>
+<button id="reload" data-i="reload" title="Tải lại" aria-label="Tải lại"></button><button id="csv"><i data-i="save"></i>Xuất CSV</button></div>
+<div class="scroll"><table><thead id="head"></thead><tbody id="rows"></tbody></table></div>
+<div id="empty" hidden><i data-i="book"></i><h3></h3><p></p></div>
+<div class="pager"><span id="amount"></span><button id="prev" aria-label="Trang trước">‹</button><span id="page"></span><button id="next" aria-label="Trang sau">›</button></div>
+</div>
+</section>
+</main>
+<dialog id="dialog"><div class="row"><h2 id="modalTitle"></h2><button data-i="x" class="icon" id="close" aria-label="Đóng"></button></div><div id="body"></div></dialog>
+<div role="status" id="toast" hidden></div>
+</body>
+</html>
