@@ -14,6 +14,7 @@ KY_TU = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZĐ"
 TRONG = len(KY_TU)  # ô không có ký tự
 SO_O = 10  # biển dài nhất như 60MĐ2 50102 có 10 ký tự
 CAO, RONG = 96, 160
+CONF_CHU = 0.7  # điểm thấp nhất để báo chắc khi chuỗi đúng dạng
 CONF_MO = 0.4  # chọn sao cho ảnh rõ vẫn đọc như cũ
 LE = 0.06  # lúc train biển luôn có chút viền quanh, nên khi đọc cũng phải chừa
 

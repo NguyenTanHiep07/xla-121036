@@ -257,17 +257,36 @@ python nhan_bien_video.py rtsp://... --huong ra --model ... --model-doc ... --mo
 
 Mô hình tìm xe không phân biệt được xe đạp điện với xe đạp hay xe máy chỉ bằng dáng, nên chương trình dựa vào việc xe có biển hay không. Xe nào đi qua cổng mà không thấy biển thì vẫn được ghi lại kèm ảnh chứ không bỏ qua. Nhờ vậy xe bị che biển, hoặc biển bị mô hình bỏ sót, cũng không lọt.
 
-## Trang web
+## Trang web chạy tại máy
+
+Trong thư mục `bien_so_xe`, nhấp đúp `Mo-PlateScan.command` trên macOS, hoặc chạy trong môi trường Python của dự án
 
 ```bash
-pip install streamlit
-streamlit run app.py
+python app.py --mo
 ```
 
-- **Thử trên ảnh**: chọn một hoặc nhiều ảnh, trang vẽ khung xe, khung biển và ghi chữ đọc được. Cần có sẵn ba tệp mô hình trong `ket_qua/`, hoặc sửa đường dẫn ở cột bên trái.
-- **Sổ xe vào ra**: xe đang trong bãi, các lượt cần xem lại (sửa biển, gõ số vé hoặc bỏ dòng ghi nhầm), tìm lượt cũ kèm ảnh và sửa ngay ở đó, tải bảng CSV, ghi tay khi camera bỏ sót.
+Mở [PlateScan](http://127.0.0.1:8765). Giao diện dùng HTML, CSS và JavaScript thuần, không cần máy chủ bên ngoài hoặc Node. Python chỉ lắng nghe trên máy này. Không mở cổng ra mạng, ứng dụng không có tài khoản đăng nhập. Dừng bằng Ctrl+C ở cửa sổ chạy lệnh.
 
-Trang này không có đăng nhập, nên chỉ mở trên máy của người trực. Chạy từ thư mục `bien_so_xe` thì `.streamlit/config.toml` đã giới hạn sẵn, máy khác trong mạng không vào được.
+- **Nhận diện** hỗ trợ chọn, kéo thả hoặc dán ảnh. Có thể tải nhiều ảnh, phóng to, sao chép biển, xuất CSV hoặc chủ động ghi lượt. Ảnh thử không tự ghi vào sổ. Các ảnh mẫu chỉ hiện nếu có bản lưu cục bộ của bộ Raidendg.
+- **Sổ xe vào ra** cho phép tra cứu, xem ảnh và sửa hoặc bỏ lượt, nhập số vé, xuất CSV. **Cần duyệt** hiển thị các lượt chưa chắc.
+- Sổ mặc định là `ket_qua/so_xe`. Chọn sổ hoặc trọng số khác khi chạy với `--so`, `--model`, `--model-doc`, `--model-nen`, `--model-xe`. Dùng `--port` để đổi cổng. Cần có `yolo26m.pt` và các trọng số trong `ket_qua/` trên máy. Khởi động lại sau khi thêm một cặp trọng số mới.
+- Trên web có thể chọn OCR gốc, v3, v4 hoặc v5 nếu có sẵn. Mỗi phiên bản cần cặp tệp `doc_bien.pt` và `doc_bien_mo.pt` trong `ket_qua/thu_nho/v3`, `v4` hoặc `v5` tương ứng. Mục Kaggle đọc cặp tệp tại `ket_qua/kaggle_ocr`. Trọng số được cung cấp riêng, bản mặc định vẫn dùng `ket_qua/doc_bien`.
+
+### Kiểm tra xe và biển cùng lúc
+
+Ở mục Nhận diện, dùng **Ảnh đơn** cho ảnh chụp xe. Chọn **Ảnh ghép 6 × 6** nếu ảnh có đúng 36 ô bằng nhau. Ảnh được cắt theo thứ tự hàng rồi cột trước khi gửi từng ô về máy chủ cục bộ. Ảnh mẫu luôn xử lý như ảnh đơn. Thử **OCR v5** để so với bản gốc, v3 hoặc v4. Việc đổi mô hình áp dụng cho lần tải ảnh tiếp theo.
+
+- Loại xe do mô hình nhìn thân xe dự đoán. Ảnh có xe rõ nhưng không thấy biển vẫn hiện loại xe. Khi chưa tìm được xe thì không dùng biển rời để suy loại xe.
+- Giao diện trình bày điểm loại xe, điểm tìm biển và điểm thấp nhất trong các vị trí OCR, kể cả vị trí trống. Các điểm này chưa hiệu chuẩn thành xác suất đúng toàn biển. Không nhân ba điểm với nhau.
+- Web chỉ hiện chuỗi đầy đủ khi biển gắn với xe, cả hai điểm xe và biển từ 50%, điểm OCR từ 70% và đúng mẫu. Với vùng biển rộng dưới 100 pixel, web nhắc kiểm tra lại dù có chuỗi. Đây là quy tắc hiển thị thử nghiệm. CSV có cả ảnh chưa xác nhận. Xem lại ảnh trước khi ghi sổ.
+
+Để đo trên bộ ảnh riêng của bạn, dùng CSV có bốn cột `tep,nhom,lop,chu`. Tên ảnh tính từ thư mục CSV. Dùng lớp 0 khi không thấy thân xe, 1 cho xe đạp, 2 cho ô tô, 3 cho xe máy, 5 cho xe buýt, 7 cho xe tải. Để trống chu nếu không có căn cứ đọc đủ biển. Chọn đường dẫn đầu ra mới mỗi lần đo.
+
+```bash
+python kiem_tra_xe.py du_lieu/kiem_tra/nhan.csv --ra ket_qua/do_lai
+```
+
+Mỗi ảnh chấm một xe chính, chọn bằng diện tích biển nhân điểm tìm biển, hoặc diện tích xe nhân điểm xe khi chưa gắn được biển. Tỉ lệ đúng cả hai tính trên toàn bộ ảnh có nhãn chữ, kể cả các lượt bỏ sót. Kết quả thô khác số biển hiển thị sau lọc. Web có thể trả thêm xe phụ. Thêm `--doc` và danh sách đường dẫn tới các bản OCR nếu muốn so sánh. Mỗi bản cần nằm trong thư mục có tên khác nhau. Xem tổng hợp ở `tong_*.csv` và kết quả từng xe ở `chi_tiet_*.csv` trong thư mục đầu ra. Các tệp chi tiết chứa biển số nên chỉ lưu cục bộ.
 
 ## Đọc kết quả
 
@@ -308,7 +327,7 @@ Thay tên video bằng `0` hoặc `ENV` để dùng webcam hoặc biến môi tr
 
 Lúc ra, so loại xe và phân bố màu vùng giữa xe với lần vào cùng biển. Khoảng cách Bhattacharyya trên 0,55, thiếu đối chứng hoặc lượt vào lặp lại đều cần kiểm tra. Ngưỡng này chỉ để thử, khác góc máy, quần áo người lái hay ánh sáng đều có thể gây báo nhầm. Xe giống màu vẫn có thể là hai xe khác nhau. Không dùng kết quả để tự mở barie. Lượt chờ duyệt của `cong.py` không đóng phiên gửi xe cho tới khi được xác nhận.
 
-Bảng `doi_chieu` giữ lý do và độ lệch, `nhat_ky` lưu thay đổi biển, trạng thái xác nhận và bỏ lượt theo giờ UTC. Chưa có danh tính người sửa. Sao lưu bằng `python so_xe.py --sao-luu ban_sao.db` với tên tệp mới. Sao chép riêng thư mục ảnh. Không mở Streamlit ra mạng ngoài.
+Bảng `doi_chieu` giữ lý do và độ lệch, `nhat_ky` lưu thay đổi biển, trạng thái xác nhận và bỏ lượt theo giờ UTC. Chưa có danh tính người sửa. Sao lưu bằng `python so_xe.py --sao-luu ban_sao.db` với tên tệp mới. Sao chép riêng thư mục ảnh. Chỉ dùng trang sổ trên máy cục bộ.
 
 ### Thử các tình huống ở cổng
 

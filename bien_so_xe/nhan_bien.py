@@ -18,7 +18,7 @@ import pandas as pd
 from ultralytics import YOLO
 
 from chat_luong import cuu_anh, nap_diem
-from doc_bien import LE, cho_excel, chon_chu, dung_dang, nap_hai_buoc
+from doc_bien import CONF_CHU, LE, cho_excel, chon_chu, dung_dang, nap_hai_buoc
 from du_lieu import DUOI_ANH, doc_anh, ghi_anh
 
 # Mã lớp COCO của mô hình tìm xe có sẵn.
@@ -49,7 +49,6 @@ CO_NEN = 128
 LE_GAN = 20
 CONF_NEN = 0.5  # xác suất nền là xe thấp hơn mức này thì loại
 
-CONF_CHU = 0.7  # ký tự kém chắc nhất dưới mức này thì đánh dấu là chưa chắc
 
 
 @dataclass
@@ -105,6 +104,10 @@ def xe_mang_bien(bien, vat_the: list[VatThe], conf_xe: float = CONF_XE, loai=XE)
     if not xe:
         return None, "khong nam tren xe"
     xe = [v for v in xe if v.lop in XE] or xe
+    # Hộp nhỏ cắt sát mép ảnh đôi khi nhầm xe máy thành ô tô.
+    # Khi hai lớp mâu thuẫn, không cho hộp yếu hơn nhiều đổi loại xe.
+    tot = max(xe, key=lambda v: v.conf)
+    xe = [v for v in xe if v.lop == tot.lop or v.conf >= min(0.5, tot.conf - 0.2)]
     # Nhiều xe chồng nhau thì lấy khung nhỏ nhất ôm được biển, thường là xe phía trước.
     gan = min(xe, key=lambda v: dien_tich(v.hop))
     for v in vat_the:
